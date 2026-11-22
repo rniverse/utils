@@ -1,3 +1,2 @@
-import * as pkg from 'valibot';
-export declare const t: typeof pkg;
+export * as t from 'valibot';
 //# sourceMappingURL=valibot.d.ts.map

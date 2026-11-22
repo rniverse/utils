@@ -1,3 +1,2 @@
-import * as jwt from 'jose';
-export declare const jose: typeof jwt;
+export * as jose from 'jose';
 //# sourceMappingURL=jose.d.ts.map

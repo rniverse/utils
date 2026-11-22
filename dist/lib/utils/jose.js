@@ -5,6 +5,7 @@
 //
 // The old `jwt$` HS256-with-shared-secret helpers were removed: nothing used
 // them, and a hardcoded shared-secret JWT helper in a shared lib is a footgun.
-import * as jwt from 'jose';
-export const jose = jwt;
+// A namespace re-export (not `const jose = …`) so its types work too:
+// `jose.JWTPayload`.
+export * as jose from 'jose';
 //# sourceMappingURL=jose.js.map
