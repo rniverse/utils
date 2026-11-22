@@ -1,3 +1,3 @@
-import * as pkg from 'valibot';
-
-export const t = pkg;
+// A namespace re-export (not `const t = …`) so valibot's types work too:
+// `t.InferOutput<typeof schema>`.
+export * as t from 'valibot';
