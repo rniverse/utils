@@ -290,3 +290,59 @@ describe('lodash cleanup utility', () => {
 		});
 	});
 });
+
+describe('cleanup keeps non-plain values (review fix)', () => {
+	test('a Date is kept, not turned into {}', () => {
+		const at = new Date(0);
+		expect(_.cleanup({ at, x: null }).at).toBe(at);
+	});
+});
+
+describe('cleanup walks class instances (review/hardening)', () => {
+	test('nulls inside a class instance are removed', () => {
+		class User {
+			constructor(
+				public name: string,
+				public gone: string | null,
+			) {}
+		}
+		expect(_.cleanup({ u: new User('a', null) })).toEqual({ u: { name: 'a' } });
+	});
+
+	test('a Buffer and a Map are still kept as is', () => {
+		const buf = Buffer.from('x');
+		const map = new Map();
+		const out = _.cleanup({ buf, map });
+		expect(out.buf).toBe(buf);
+		expect(out.map).toBe(map);
+	});
+});
+
+describe('cleanup keeps value objects (review round 2)', () => {
+	test('an ObjectId-like value and a toJSON value are not taken apart', () => {
+		class ObjectIdLike {
+			readonly _bsontype = 'ObjectId';
+			readonly id = new Uint8Array([1]);
+			toJSON() {
+				return '01';
+			}
+		}
+		class Stamp {
+			#ms = 1;
+			toJSON() {
+				return new Date(this.#ms).toISOString();
+			}
+		}
+		const id = new ObjectIdLike();
+		const at = new Stamp();
+		const out = _.cleanup({ row: { id, at, gone: null } });
+		expect(out.row.id).toBe(id);
+		expect(out.row.at).toBe(at);
+		expect('gone' in out.row).toBe(false);
+	});
+
+	test('an object whose JSON is an object is cleaned through that form', () => {
+		const doc = { toJSON: () => ({ a: 1, b: null }) };
+		expect(_.cleanup({ doc })).toEqual({ doc: { a: 1 } });
+	});
+});

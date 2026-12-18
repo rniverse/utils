@@ -9,6 +9,13 @@ import type {
 import { CircuitOpenError, nonNegative, settle } from './errors';
 
 /**
+ * Default `trialTimeout` when `cooldown` is 0: a trial still running after
+ * this long is stuck. Never forever by default — one hung trial would refuse
+ * every later call.
+ */
+const TRIAL_TIMEOUT = 30_000;
+
+/**
  * Fails fast once a dependency keeps failing. Closed: calls go through,
  * consecutive counted failures are tallied. Open: calls are refused with
  * `CircuitOpenError` without touching the dependency. After `cooldown`,
@@ -30,6 +37,8 @@ export class CircuitBreaker {
 	private probe: BreakerTrial | null = null;
 	private readonly threshold: number;
 	private readonly cooldown: number;
+	/** ms before a running trial counts as stuck; Infinity = never. */
+	private readonly trialTimeout: number;
 	private readonly trips: NonNullable<BreakerOptions['trips']>;
 	private readonly on: NonNullable<BreakerOptions['on']>;
 
@@ -45,6 +54,14 @@ export class CircuitBreaker {
 			options.cooldown ?? 30_000,
 			'CircuitBreaker: cooldown',
 		);
+		const trialTimeout =
+			options.trialTimeout ?? (this.cooldown || TRIAL_TIMEOUT);
+		if (Number.isNaN(trialTimeout) || trialTimeout <= 0) {
+			throw new RangeError(
+				`CircuitBreaker: trialTimeout must be > 0 (Infinity: never), got ${trialTimeout}`,
+			);
+		}
+		this.trialTimeout = trialTimeout;
 		this.trips = options.trips ?? ((result) => !result.ok);
 		this.on = options.on ?? {};
 	}
@@ -156,10 +173,11 @@ export class CircuitBreaker {
 		if (this.openUntil === null) return null;
 		const now = Date.now();
 
-		// A trial still running a full cooldown after it started is stuck (hung,
-		// non-abortable work): count it as failed and reopen, so it can't hold
-		// the slot forever. Its late outcome is ignored — the token won't match.
-		if (this.probe && now - this.probe.startedAt >= this.cooldown) {
+		// A trial still running `trialTimeout` (default: a full cooldown) after it
+		// started is stuck (hung, non-abortable work): count it as failed and
+		// reopen, so it can't hold the slot forever. Its late outcome is ignored
+		// — the token won't match.
+		if (this.probe && now - this.probe.startedAt >= this.trialTimeout) {
 			this.count++;
 			this.__open({ now, ms: this.cooldown });
 		}
@@ -218,7 +236,7 @@ export class CircuitBreaker {
 		const { now } = options;
 		if (this.openUntil === null) return 0;
 		if (this.probe) {
-			return Math.max(0, this.probe.startedAt + this.cooldown - now);
+			return Math.max(0, this.probe.startedAt + this.trialTimeout - now);
 		}
 		return Math.max(0, this.openUntil - now);
 	}

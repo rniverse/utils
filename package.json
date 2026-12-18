@@ -1,6 +1,6 @@
 {
 	"name": "@rniverse/utils",
-	"version": "0.0.1",
+	"version": "0.1.0",
 	"type": "module",
 	"private": true,
 	"main": "dist/index.js",
@@ -73,6 +73,34 @@
 			"types": "./dist/lib/utils/fmt.d.ts",
 			"default": "./dist/lib/utils/fmt.js"
 		},
+		"./ajv": {
+			"types": "./dist/lib/utils/ajv.d.ts",
+			"default": "./dist/lib/utils/ajv.js"
+		},
+		"./jose": {
+			"types": "./dist/lib/utils/jose.d.ts",
+			"default": "./dist/lib/utils/jose.js"
+		},
+		"./lodash": {
+			"types": "./dist/lib/utils/lodash.d.ts",
+			"default": "./dist/lib/utils/lodash.js"
+		},
+		"./random": {
+			"types": "./dist/lib/utils/random.d.ts",
+			"default": "./dist/lib/utils/random.js"
+		},
+		"./seq": {
+			"types": "./dist/lib/utils/seq.d.ts",
+			"default": "./dist/lib/utils/seq.js"
+		},
+		"./undici": {
+			"types": "./dist/lib/utils/undici.d.ts",
+			"default": "./dist/lib/utils/undici.js"
+		},
+		"./valibot": {
+			"types": "./dist/lib/utils/valibot.d.ts",
+			"default": "./dist/lib/utils/valibot.js"
+		},
 		"./patch": {
 			"types": "./dist/lib/patch/index.d.ts",
 			"default": "./dist/lib/patch/index.js"
@@ -84,9 +112,12 @@
 		"./package.json": "./package.json"
 	},
 	"scripts": {
-		"build": "bun run tsc --project tsconfig.build.json && bun run tsc-alias --project tsconfig.build.json",
-		"lint": "biome check --write",
-		"biome": "biome"
+		"test": "bun test",
+		"typecheck": "tsc --noEmit -p .",
+		"lint": "biome check .",
+		"lint:fix": "biome check --write .",
+		"biome": "biome",
+		"build": "bun run tsc --project tsconfig.build.json && bun run tsc-alias --project tsconfig.build.json"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.5.12",

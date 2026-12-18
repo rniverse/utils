@@ -70,3 +70,29 @@ describe('randomInt', () => {
 		}
 	});
 });
+
+describe('randomInt wide ranges (review fix)', () => {
+	test('a range wider than 2^32 returns instead of looping forever', () => {
+		const n = randomInt(0, 2 ** 33);
+		expect(n).toBeGreaterThanOrEqual(0);
+		expect(n).toBeLessThanOrEqual(2 ** 33);
+	});
+	test('a range wider than 2^48 is refused', () => {
+		expect(() => randomInt(0, 2 ** 50)).toThrow(RangeError);
+	});
+});
+
+describe('randomInt unsafe integers (review/hardening)', () => {
+	test('bounds past Number.MAX_SAFE_INTEGER are refused', () => {
+		expect(() => randomInt(2 ** 53, 2 ** 53 + 2)).toThrow(RangeError);
+		expect(() => randomInt(-(2 ** 53) - 2, -(2 ** 53))).toThrow(RangeError);
+		expect(() => randomInt(0, Number.POSITIVE_INFINITY)).toThrow(RangeError);
+	});
+
+	test('the largest safe bounds still work', () => {
+		const top = Number.MAX_SAFE_INTEGER;
+		const n = randomInt(top - 2, top);
+		expect(n).toBeGreaterThanOrEqual(top - 2);
+		expect(n).toBeLessThanOrEqual(top);
+	});
+});

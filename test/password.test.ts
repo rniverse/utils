@@ -41,3 +41,11 @@ describe('password', () => {
 		expect(await verify('pw', await hash('pw'))).toBe(true);
 	});
 });
+
+describe('password.verify with a malformed digest (review/hardening)', () => {
+	test('returns false instead of throwing', async () => {
+		expect(await password.verify('x', 'not-a-hash')).toBe(false);
+		expect(await password.verify('x', '')).toBe(false);
+		expect(await cheap.verify('x', '$argon2id$v=19$truncated')).toBe(false);
+	});
+});

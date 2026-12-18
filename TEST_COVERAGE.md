@@ -1,124 +1,22 @@
-# Test Coverage Summary
+# Test coverage
 
-## Overview
-Comprehensive test suites have been created for all custom utilities in the rniverse/utils package.
+Run everything with `bun test` (or `bun run test`); typecheck with
+`bun run typecheck`. Counts are left out on purpose — they drift; `bun test`
+prints the current ones.
 
-## Test Files Created
+| File | Covers |
+|---|---|
+| `test/request.test.ts` | `http()`: trace propagation (only to the `baseURL` origin by default), JSON in/out, raw bodies, retries and backoff, `retryable` (including one that reads the body), timeouts covering a stalled body, the caller signal aborting a body read (also after `send()`), redirects (credentials and trace headers dropped across origins, 303 → GET), path resolution (`items:batchGet`, `../` refused, base query kept), stream bodies never retried, `HttpError` message without query/credentials, `health()` defaults (also with `undefined` options), a status past 599, a redirect loop not retried, the 30s default timeout; `trace$.headers` / `trace$.seed` and `SAFE_REQUEST_ID_REGEX` |
+| `test/req.context.test.ts` | `cxt$req`: `run`, `get` / `set` / `patch`, `bindFetch` (fresh store per call, seeds, a seed with `requestId: undefined`), `runWithContext`, isolation under concurrency |
+| `test/logger.test.ts` | `log` / `createLogger`: level, pretty vs JSON (a TTY in production stays JSON), destination, redaction (case-insensitive at any depth, child and grandchild bindings, `setBindings`, class instances, `toJSON` values, Error bodies, cycles, shared objects, names pino can't parse, no mutation, errors still serialised) |
+| `test/sanitize.test.ts` | `sanitize` / `mask` / `secrets`: defaults, `MASK_PROPS`, deep walks, class instances, built-in, bson and `toJSON` values kept, `toJSON` models masked, `__proto__` keys, cycles |
+| `test/lodash.cleanup.test.ts`, `test/lodash.pickOne.test.ts`, `test/lodash.templated.test.ts`, `test/lodash-utils.test.ts` | `cleanup` (incl. class instances, kept built-ins and value objects), `pickOne`, `templated`, `titleCase`, the `_` namespace |
+| `test/fmt.test.ts`, `test/string.patch.test.ts` | `fmt` (paths, positional, getters, no `Object.prototype` lookups, methods and throwing getters left as placeholders) and the opt-in `String.prototype.fmt` |
+| `test/crypto.test.ts` | `randomToken`, `sha256hex`, `randomInt` (bias, wide ranges, unsafe-integer bounds refused) |
+| `test/password.test.ts` | `password` / `Password`: hash, verify, settings, a malformed digest verifies `false` |
+| `test/resilience/*.test.ts` | `retry`, `timeout`, `resilient`, `CircuitBreaker` (incl. `trialTimeout` and `cooldown: 0`) |
+| `test/exports.test.ts` | every `lib/utils` module has a subpath export, and every export target maps to a source file that exists |
+| `test/env.test.ts`, `test/duration.test.ts`, `test/datetime.test.ts`, `test/id.test.ts`, `test/lazy.test.ts`, `test/result.test.ts`, `test/seq.test.ts`, `test/sleep.test.ts` | the remaining modules |
 
-### 1. `test/string.patch.test.ts` ✓
-Tests for the custom `String.prototype.fmt` method that adds template string formatting capabilities.
-
-**Coverage:**
-- Object property replacement
-- Nested object properties
-- Array/positional arguments
-- Numeric values
-- Case insensitivity
-- Multiple placeholder occurrences
-- Empty strings and objects
-- Special characters
-- Boolean and null/undefined values
-- **13 tests, all passing**
-
-### 2. `test/req.context.test.ts` ✓
-Tests for the request context management using AsyncLocalStorage.
-
-**Coverage:**
-- AsyncLocalStorage store and retrieve
-- Context isolation between async operations
-- `getRequestId()` functionality
-- `withRequestId()` functionality
-- Unique ID generation
-- Custom field storage
-- Nested async contexts
-- Concurrent operation isolation
-- **13 tests, all passing**
-
-### 3. `test/lodash.cleanup.test.ts` ✓
-Tests for the custom `cleanup` utility that removes nil values from objects.
-
-**Coverage:**
-- Basic nil value removal (null, undefined)
-- Falsy value preservation (0, false, "")
-- Nested object cleanup
-- Deeply nested structures
-- Array recursion
-- Custom clear functions
-- Edge cases (null, undefined, empty, primitives)
-- Complex nested structures
-- Non-mutation guarantee
-- TypeScript type preservation
-- **28 tests, all passing**
-
-### 4. `test/id.test.ts` ✓
-Tests for UUID v7 and ULID generation and time extraction utilities.
-
-**Coverage:**
-- UUID v7 generation and format validation
-- UUID uniqueness and collision testing
-- UUID timestamp extraction
-- ULID generation and format validation
-- ULID uniqueness
-- ULID lexicographic sorting
-- Monotonic ULID factory
-- Time ordering
-- Rapid generation performance
-- Format consistency
-- **29 tests, all passing**
-
-## Test Statistics
-
-- **Total Tests:** 82
-- **Passing:** 82 (100%)
-- **Failing:** 0
-- **Total Assertions:** 244
-- **Execution Time:** ~308ms
-
-## Not Tested
-
-The following files were not tested as they are wrappers around existing packages and don't contain custom logic:
-
-- `datetime.ts` - Dayjs wrapper with plugin extensions (timeout issues with imports)
-- `logger.ts` - Pino logger wrapper (import circular dependency issues)
-- Package wrappers: `bullmq.ts`, `commander.ts`, `jose.ts`, `password.ts`, `undici.ts`, `valibot.ts`, `zlib.ts`
-
-## Key Findings
-
-### String.fmt Implementation
-- Works with object properties and positional arguments
-- Case-insensitive placeholder matching
-- Uses `lodash.get` for property access
-- **Note:** Nested dot notation (e.g., `{user.name}`) is not supported by default
-
-### Cleanup Utility Behavior
-- Only removes nil values from object properties, not array elements
-- Arrays are recursively processed but elements aren't filtered
-- Custom clear functions apply at each object level
-- Does not mutate original objects
-
-### ID Generation
-- UUIDs are RFC-compliant v7 format
-- ULIDs are lexicographically sortable
-- Both support timestamp extraction
-- Monotonic factories ensure strict ordering
-- High performance (10,000 IDs in ~17ms for ULID)
-
-## Running Tests
-
-```bash
-# Run all tests
-bun test
-
-# Run specific test file
-bun test test/string.patch.test.ts
-
-# Run with timeout (if needed)
-bun test --timeout 10000
-```
-
-## Notes
-
-1. Tests use Bun's built-in test runner
-2. Type assertions (`as any`) used where cleanup changes object shape
-3. Some TypeScript compile warnings exist but don't affect runtime behavior
-4. All custom business logic is fully tested
+Not covered by tests: the re-export-only modules (`jose`, `valibot`, `undici`,
+`ajv`'s configuration) and the built `dist/` output.
