@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { Writable } from 'node:stream';
-import { createLogger, log, random, ulid } from '@utils';
+import { createLogger, HttpError, log, random, ulid } from '@utils';
 import { cxt$req } from '@utils/context';
 import { uuid } from '@utils/id';
 
@@ -194,5 +194,278 @@ describe('createLogger options', () => {
 		const text = readable.lines.join('');
 		expect(text).toContain('hello');
 		expect(() => JSON.parse(text)).toThrow();
+	});
+});
+
+describe('logger redaction (review/hardening)', () => {
+	const sink = () => {
+		const lines: string[] = [];
+		const destination = new Writable({
+			write(chunk, _encoding, callback) {
+				lines.push(String(chunk));
+				callback();
+			},
+		});
+		return { lines, destination };
+	};
+	const json = (lines: string[]) => lines.map((line) => JSON.parse(line));
+
+	test('secret names match in any case, at any depth, like mask()', () => {
+		const { lines, destination } = sink();
+		const logger = createLogger({ level: 'info', pretty: false, destination });
+		logger.info(
+			{
+				headers: { 'X-Api-Key': 'k1', 'Set-Cookie': 's1', 'X-API-KEY': 'k2' },
+				env: { API_KEY: 'k3', CLIENT_SECRET: 'k4' },
+				oauth: {
+					access_token: 'at',
+					refresh_token: 'rt',
+					id_token: 'it',
+					client_secret: 'cs',
+				},
+				a: { b: { c: { password: 'deep3', keep: 1 } } },
+				list: [{ password: 'inarr' }],
+			},
+			'm',
+		);
+		const [line] = json(lines);
+		expect(line.headers).toEqual({
+			'X-Api-Key': '***',
+			'Set-Cookie': '***',
+			'X-API-KEY': '***',
+		});
+		expect(line.env).toEqual({ API_KEY: '***', CLIENT_SECRET: '***' });
+		expect(Object.values(line.oauth)).toEqual(['***', '***', '***', '***']);
+		expect(line.a.b.c).toEqual({ password: '***', keep: 1 });
+		expect(line.list).toEqual([{ password: '***' }]);
+	});
+
+	test('child bindings and class instances are masked', () => {
+		const { lines, destination } = sink();
+		class Req {
+			headers = { 'X-API-KEY': 'k', host: 'h' };
+		}
+		const logger = createLogger({ level: 'info', pretty: false, destination });
+		logger.child({ Authorization: 'Bearer x' }).info({ req: new Req() }, 'm');
+		const [line] = json(lines);
+		expect(line.Authorization).toBe('***');
+		expect(line.req.headers).toEqual({ 'X-API-KEY': '***', host: 'h' });
+	});
+
+	test('the logged object is not mutated', () => {
+		const { destination } = sink();
+		const logger = createLogger({ level: 'info', pretty: false, destination });
+		const input = { nested: { password: 'p' } };
+		logger.info(input, 'm');
+		expect(input.nested.password).toBe('p');
+	});
+
+	test('a secret name pino cannot parse is masked instead of crashing', () => {
+		const { lines, destination } = sink();
+		const warn = console.warn;
+		console.warn = () => {};
+		try {
+			const logger = createLogger({
+				level: 'info',
+				pretty: false,
+				redact: ['a"b', 'x[0]', 'password'],
+				destination,
+			});
+			logger.info({ 'a"b': 1, 'x[0]': 2, password: 'p', ok: 3 }, 'm');
+			const [line] = json(lines);
+			expect(line).toMatchObject({
+				'a"b': '***',
+				'x[0]': '***',
+				password: '***',
+				ok: 3,
+			});
+		} finally {
+			console.warn = warn;
+		}
+	});
+
+	test('an Error is still serialised by pino', () => {
+		const { lines, destination } = sink();
+		const logger = createLogger({ level: 'info', pretty: false, destination });
+		logger.error({ err: new Error('boom'), password: 'p' }, 'failed');
+		const [line] = json(lines);
+		expect(line.err.message).toBe('boom');
+		expect(line.password).toBe('***');
+	});
+
+	test('a terminal does not switch production logs to pretty', () => {
+		const saved = {
+			NODE_ENV: process.env.NODE_ENV,
+			LOG_PRETTY: process.env.LOG_PRETTY,
+			isTTY: process.stdout.isTTY,
+		};
+		process.env.NODE_ENV = 'production';
+		delete process.env.LOG_PRETTY;
+		Object.defineProperty(process.stdout, 'isTTY', {
+			value: true,
+			configurable: true,
+		});
+		try {
+			const { lines, destination } = sink();
+			createLogger({ level: 'info', destination }).info('hello');
+			expect(() => JSON.parse(lines[0] ?? '')).not.toThrow();
+		} finally {
+			process.env.NODE_ENV = saved.NODE_ENV;
+			if (saved.LOG_PRETTY === undefined) delete process.env.LOG_PRETTY;
+			else process.env.LOG_PRETTY = saved.LOG_PRETTY;
+			Object.defineProperty(process.stdout, 'isTTY', {
+				value: saved.isTTY,
+				configurable: true,
+			});
+		}
+	});
+});
+
+describe('logger masking without redact paths (review round 2)', () => {
+	const sink = () => {
+		const lines: string[] = [];
+		const destination = new Writable({
+			write(chunk, _encoding, callback) {
+				lines.push(String(chunk));
+				callback();
+			},
+		});
+		const logger = createLogger({ level: 'info', pretty: false, destination });
+		const parsed = () => lines.map((line) => JSON.parse(line));
+		return { logger, parsed };
+	};
+
+	test('a secret deep inside a class instance is masked', () => {
+		const { logger, parsed } = sink();
+		class Config {
+			db = { pool: { auth: { password: 'deep', user: 'u' } } };
+		}
+		const config = new Config();
+		logger.info({ config }, 'm');
+		expect(parsed()[0].config.db.pool.auth).toEqual({
+			password: '***',
+			user: 'u',
+		});
+		expect(config.db.pool.auth.password).toBe('deep');
+	});
+
+	test('an HttpError body is masked at any depth; err still serialises', () => {
+		const { logger, parsed } = sink();
+		const response = new Response(null, { status: 401 });
+		const err = new HttpError(response, {
+			error: { detail: { access_token: 'at', reason: 'expired' } },
+		});
+		logger.error({ err, other: err }, 'failed');
+		const [line] = parsed();
+		expect(line.err.type).toBe('HttpError');
+		expect(line.err.message).toContain('401');
+		expect(typeof line.err.stack).toBe('string');
+		expect(line.err.body.error.detail).toEqual({
+			access_token: '***',
+			reason: 'expired',
+		});
+		expect(line.other.body.error.detail.access_token).toBe('***');
+		// the thrown error itself is not touched
+		expect(
+			(err.body as { error: { detail: { access_token: string } } }).error.detail
+				.access_token,
+		).toBe('at');
+	});
+
+	test('a logged Error with secrets keeps its class for instanceof checks', () => {
+		const { logger, parsed } = sink();
+		const error = Object.assign(new TypeError('bad'), { token: 't' });
+		logger.error(error);
+		const [line] = parsed();
+		expect(line.err.type).toBe('TypeError');
+		expect(line.err.token).toBe('***');
+		expect(line.msg).toBe('bad');
+	});
+
+	test('an Error getter and aggregated errors are masked too', () => {
+		const { logger, parsed } = sink();
+		const error = new Error('outer', { cause: new Error('inner') });
+		Object.defineProperty(error, 'secret', {
+			get: () => 's',
+			enumerable: true,
+		});
+		logger.error({ err: error }, 'failed');
+		logger.error(
+			new AggregateError(
+				[Object.assign(new Error('one'), { password: 'p' })],
+				'many',
+			),
+		);
+		const [first, second] = parsed();
+		expect(first.err.secret).toBe('***');
+		expect(first.err.message).toBe('outer: inner');
+		expect(second.err.aggregateErrors[0].password).toBe('***');
+		expect(second.err.aggregateErrors[0].message).toBe('one');
+		expect(Object.getOwnPropertyDescriptor(error, 'secret')?.get).toBeDefined();
+	});
+
+	test('grandchild bindings and setBindings are masked', () => {
+		const { logger, parsed } = sink();
+		const child = logger.child({ service: 's' });
+		const grandchild = child.child({ headers: { Cookie: 'c', host: 'h' } });
+		grandchild.info('a');
+		child.setBindings({ apiKey: 'k' });
+		child.info('b');
+		const [a, b] = parsed();
+		expect(a.headers).toEqual({ Cookie: '***', host: 'h' });
+		expect(a.service).toBe('s');
+		expect(b.apiKey).toBe('***');
+	});
+
+	test('value objects are logged as their JSON form; a model is masked', () => {
+		const { logger, parsed } = sink();
+		class ObjectIdLike {
+			readonly _bsontype = 'ObjectId';
+			toJSON() {
+				return 'abc';
+			}
+		}
+		class Model {
+			toJSON() {
+				return { name: 'n', password: 'p' };
+			}
+		}
+		logger.info({ id: new ObjectIdLike(), user: new Model() }, 'm');
+		const [line] = parsed();
+		expect(line.id).toBe('abc');
+		expect(line.user).toEqual({ name: 'n', password: '***' });
+	});
+
+	test('a shared object is masked everywhere it appears', () => {
+		const { logger, parsed } = sink();
+		const shared = { token: 't' };
+		logger.info({ a: shared, b: [shared, { c: shared }] }, 'm');
+		const [line] = parsed();
+		expect(line.a.token).toBe('***');
+		expect(line.b[0].token).toBe('***');
+		expect(line.b[1].c.token).toBe('***');
+	});
+});
+
+describe('logger cycles (review round 2)', () => {
+	test('a cycle back to a masked object never prints its secret', () => {
+		const lines: string[] = [];
+		const destination = new Writable({
+			write(chunk, _encoding, callback) {
+				lines.push(String(chunk));
+				callback();
+			},
+		});
+		const logger = createLogger({ level: 'info', pretty: false, destination });
+		const node: Record<string, unknown> = { password: 'p', name: 'n' };
+		node.self = node;
+		logger.info({ node }, 'm');
+		expect(lines[0]).not.toContain('"p"');
+		const [line] = lines.map((l) => JSON.parse(l));
+		expect(line.node).toEqual({
+			password: '***',
+			name: 'n',
+			self: '[Circular]',
+		});
 	});
 });

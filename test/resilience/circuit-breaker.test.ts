@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, setSystemTime, test } from 'bun:test';
 import { sleep } from '@utils/generic';
 import {
 	CircuitBreaker,
@@ -434,5 +434,75 @@ describe('CircuitBreaker', () => {
 		expect(() => new CircuitBreaker({ cooldown: -1 })).toThrow(RangeError);
 		expect(() => new CircuitBreaker({ threshold: 0 })).toThrow(RangeError);
 		expect(() => new CircuitBreaker({ threshold: 1.5 })).toThrow(RangeError);
+	});
+});
+
+describe('CircuitBreaker trialTimeout (review/hardening)', () => {
+	test('cooldown 0: a call during a healthy trial does not declare it stuck', async () => {
+		const opens: number[] = [];
+		const breaker = new CircuitBreaker({
+			threshold: 1,
+			cooldown: 0,
+			on: { open: (event) => opens.push(event.failures) },
+		});
+		await trip(breaker, 1);
+		const trial = breaker.run(() => sleep(30).then(pass));
+		await expect(breaker.run(pass)).rejects.toBeInstanceOf(CircuitOpenError);
+		expect(await trial).toBe('up');
+		expect(breaker.state).toBe('closed');
+		expect(opens).toEqual([1]);
+	});
+
+	test('an explicit trialTimeout still expires a stuck trial', async () => {
+		const breaker = new CircuitBreaker({
+			threshold: 1,
+			cooldown: 0,
+			trialTimeout: 20,
+		});
+		await trip(breaker, 1);
+		const stuck = breaker.run(() => sleep(200).then(pass));
+		await sleep(30);
+		// the next caller finds the trial stuck, reopens (cooldown 0), and
+		// becomes the new trial itself
+		expect(await breaker.run(pass)).toBe('up');
+		expect(breaker.state).toBe('closed');
+		await stuck;
+	});
+
+	test('a negative trialTimeout is refused', () => {
+		expect(() => new CircuitBreaker({ trialTimeout: -1 })).toThrow(RangeError);
+	});
+
+	test('cooldown 0: a hung trial expires after 30s, not never', async () => {
+		const breaker = new CircuitBreaker({ threshold: 1, cooldown: 0 });
+		await trip(breaker, 1);
+		void breaker.run(() => new Promise<string>(() => {}));
+		await expect(breaker.run(pass)).rejects.toBeInstanceOf(CircuitOpenError);
+		expect(breaker.remaining).toBeGreaterThan(29_000);
+		expect(breaker.remaining).toBeLessThanOrEqual(30_000);
+		setSystemTime(new Date(Date.now() + 30_001));
+		try {
+			expect(await breaker.run(pass)).toBe('up');
+			expect(breaker.state).toBe('closed');
+		} finally {
+			setSystemTime();
+		}
+	});
+
+	test('a trial never expires only with trialTimeout: Infinity; 0 is refused', async () => {
+		expect(() => new CircuitBreaker({ trialTimeout: 0 })).toThrow(RangeError);
+		const breaker = new CircuitBreaker({
+			threshold: 1,
+			cooldown: 0,
+			trialTimeout: Number.POSITIVE_INFINITY,
+		});
+		await trip(breaker, 1);
+		void breaker.run(() => new Promise<string>(() => {}));
+		setSystemTime(new Date(Date.now() + 3_600_000));
+		try {
+			await expect(breaker.run(pass)).rejects.toBeInstanceOf(CircuitOpenError);
+		} finally {
+			setSystemTime();
+		}
 	});
 });

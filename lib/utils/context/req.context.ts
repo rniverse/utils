@@ -36,9 +36,12 @@ export class RequestContext<S extends TRequestContext = TRequestContext> {
 		seed?: (...args: A) => Partial<S> | undefined,
 	): (...args: A) => R {
 		return (...args: A): R => {
+			const seeded: Partial<S> = seed?.(...args) ?? {};
+			// An explicit `requestId: undefined` in the seed must not wipe the
+			// generated one.
 			const store = {
-				requestId: uuid.generate(),
-				...(seed?.(...args) ?? {}),
+				...seeded,
+				requestId: seeded.requestId ?? uuid.generate(),
 			} as S;
 			return this.als.run(store, () => handler(...args));
 		};
@@ -83,8 +86,8 @@ export const runWithContext = <T>(
 ): T =>
 	cxt$req.run(
 		{
-			requestId: custom?.requestId ?? uuid.generate(),
 			...custom,
+			requestId: custom?.requestId ?? uuid.generate(),
 		} as TRequestContext,
 		fn,
 	);

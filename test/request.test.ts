@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { type AddressInfo, createServer } from 'node:net';
 import { cxt$req } from '@utils/context';
 import { HttpError, http, trace$ } from '@utils/request';
 
@@ -415,5 +416,396 @@ describe('http — health', () => {
 			}) as unknown as typeof fetch,
 		});
 		expect((await broken.health()).ok).toBe(false);
+	});
+});
+
+describe('review fixes', () => {
+	test('baseURL keeps its own path for leading-slash and relative paths', async () => {
+		const seen: string[] = [];
+		const fetch = (async (url: string) => {
+			seen.push(String(url));
+			return new Response('{}', {
+				headers: { 'content-type': 'application/json' },
+			});
+		}) as unknown as typeof globalThis.fetch;
+		const svc = http({ baseURL: 'http://b/api/v1', fetch, propagate: false });
+		await svc.get('/users');
+		await svc.get('users');
+		await svc.get('http://other/x');
+		expect(seen).toEqual([
+			'http://b/api/v1/users',
+			'http://b/api/v1/users',
+			'http://other/x',
+		]);
+	});
+
+	test('a non-JSON error body under a JSON content-type still throws HttpError', async () => {
+		const fetch = (async () =>
+			new Response('<html>bad gateway</html>', {
+				status: 502,
+				headers: { 'content-type': 'application/json' },
+			})) as unknown as typeof globalThis.fetch;
+		const svc = http({
+			baseURL: 'http://b',
+			fetch,
+			retries: 0,
+			propagate: false,
+		});
+		const error = (await svc.get('/x').catch((e: unknown) => e)) as HttpError;
+		expect(error).toBeInstanceOf(HttpError);
+		expect(error.body).toBe('<html>bad gateway</html>');
+	});
+});
+
+describe('review/hardening fixes', () => {
+	const encoder = new TextEncoder();
+
+	/** A server that sends headers at once and then never finishes the body. */
+	const stalling = () =>
+		Bun.serve({
+			port: 0,
+			fetch: () =>
+				new Response(
+					new ReadableStream({
+						start(controller) {
+							controller.enqueue(encoder.encode('{"a":'));
+						},
+					}),
+					{ headers: { 'content-type': 'application/json' } },
+				),
+		});
+
+	test('the timeout covers a body that stalls after the headers', async () => {
+		const server = stalling();
+		try {
+			const svc = http({
+				baseURL: `http://localhost:${server.port}`,
+				timeout: 150,
+				retries: 0,
+			});
+			const started = Date.now();
+			const error = await svc.get('/x').catch((e: unknown) => e);
+			expect((error as Error).name).toBe('TimeoutError');
+			expect(Date.now() - started).toBeLessThan(1_500);
+		} finally {
+			server.stop(true);
+		}
+	});
+
+	test('the caller signal aborts a stalled body read', async () => {
+		const server = stalling();
+		try {
+			const svc = http({ baseURL: `http://localhost:${server.port}` });
+			const controller = new AbortController();
+			setTimeout(() => controller.abort(new Error('caller gave up')), 100);
+			const error = await svc
+				.get('/x', { signal: controller.signal, timeout: 0 })
+				.catch((e: unknown) => e);
+			expect((error as Error).message).toBe('caller gave up');
+		} finally {
+			server.stop(true);
+		}
+	});
+
+	test('send(): the caller signal still aborts the body after send resolves', async () => {
+		const server = stalling();
+		try {
+			const svc = http({ baseURL: `http://localhost:${server.port}` });
+			const controller = new AbortController();
+			const response = await svc.send('GET', '/x', {
+				signal: controller.signal,
+			});
+			setTimeout(() => controller.abort(new Error('stop reading')), 50);
+			const error = await response.text().catch((e: unknown) => e);
+			expect((error as Error).message).toBe('stop reading');
+		} finally {
+			server.stop(true);
+		}
+	});
+
+	describe('redirects', () => {
+		let seen: Record<string, string> = {};
+		const target = Bun.serve({
+			port: 0,
+			fetch(req) {
+				seen = Object.fromEntries(req.headers);
+				return Response.json({ method: req.method });
+			},
+		});
+		// localhost vs 127.0.0.1: same machine, different origin.
+		const other = `http://127.0.0.1:${target.port}`;
+		const origin = Bun.serve({
+			port: 0,
+			fetch(req) {
+				const { pathname } = new URL(req.url);
+				if (pathname === '/away') return Response.redirect(`${other}/x`, 302);
+				if (pathname === '/home') return Response.redirect('/landed', 307);
+				if (pathname === '/see-other') {
+					return Response.redirect(`${other}/x`, 303);
+				}
+				seen = Object.fromEntries(req.headers);
+				return Response.json({ method: req.method });
+			},
+		});
+		const base = `http://localhost:${origin.port}`;
+		const secretHeaders = {
+			authorization: 'Bearer T',
+			'x-api-key': 'K',
+			cookie: 'c=1',
+			'x-tenant': 't1',
+			accept: 'application/json',
+		};
+
+		test('a cross-origin redirect drops credentials and trace headers', async () => {
+			const svc = http({ baseURL: base, headers: secretHeaders });
+			await cxt$req.run({ requestId: 'r-1', userId: 'u-1' }, () =>
+				svc.get('/away'),
+			);
+			expect(seen.host).toBe(`127.0.0.1:${target.port}`);
+			for (const name of [
+				'authorization',
+				'x-api-key',
+				'cookie',
+				'x-tenant',
+				'x-request-id',
+				'x-user-id',
+			]) {
+				expect(seen[name]).toBeUndefined();
+			}
+			expect(seen.accept).toBe('application/json');
+		});
+
+		test('a same-origin redirect keeps every header', async () => {
+			const svc = http({ baseURL: base, headers: secretHeaders });
+			await cxt$req.run({ requestId: 'r-2' }, () => svc.get('/home'));
+			expect(seen['x-api-key']).toBe('K');
+			expect(seen.authorization).toBe('Bearer T');
+			expect(seen['x-request-id']).toBe('r-2');
+		});
+
+		test('303 after a POST continues as a GET without the body', async () => {
+			const svc = http({ baseURL: base });
+			const out = await svc.post<{ method: string }>('/see-other', {
+				body: { a: 1 },
+			});
+			expect(out.method).toBe('GET');
+			expect(seen['content-type']).toBeUndefined();
+		});
+
+		test('servers stop', () => {
+			origin.stop(true);
+			target.stop(true);
+		});
+	});
+
+	test('trace headers go only to the baseURL origin by default', async () => {
+		const { fetch, calls } = stub(() => json({}));
+		const svc = http({ baseURL: 'http://internal', fetch });
+		const everywhere = http({ fetch, propagate: true });
+		const noBase = http({ fetch });
+		await cxt$req.run({ requestId: 'r', userId: 'u' }, async () => {
+			await svc.get('/x');
+			await svc.get('https://api.third-party.example/v1');
+			await everywhere.get('https://api.third-party.example/v1');
+			await noBase.get('https://api.third-party.example/v1');
+		});
+		expect(calls.map((c) => c.headers['x-request-id'])).toEqual([
+			'r',
+			undefined,
+			'r',
+			undefined,
+		]);
+		expect(calls[1]?.headers['x-user-id']).toBeUndefined();
+	});
+
+	test('a retryable that reads the body still retries', async () => {
+		let n = 0;
+		const { fetch, calls } = stub(() =>
+			++n < 2 ? json({ e: 1 }, 503) : json({ ok: true }),
+		);
+		const svc = http({
+			baseURL: 'http://b',
+			fetch,
+			backoff: { strategy: 'fixed', min: 0, max: 0 },
+			retryable: async (result) => {
+				if (!result.ok) return true;
+				await result.data.text();
+				return result.data.status >= 500;
+			},
+		});
+		expect(await svc.get<{ ok: boolean }>('/x')).toEqual({ ok: true });
+		expect(calls).toHaveLength(2);
+
+		// and the raw send() path, where the body is a live stream
+		n = 0;
+		const response = await svc.send('GET', '/x');
+		expect(response.status).toBe(200);
+	});
+
+	test('a retryable that reads the final body does not break parsing', async () => {
+		const { fetch } = stub(() => json({ ok: true }));
+		const svc = http({
+			baseURL: 'http://b',
+			fetch,
+			retryable: async (result) => {
+				if (result.ok) await result.data.text();
+				return false;
+			},
+		});
+		expect(await svc.get<{ ok: boolean }>('/x')).toEqual({ ok: true });
+	});
+
+	test('a ReadableStream body is sent once, never retried', async () => {
+		const { fetch, calls } = stub(() => json({}, 503));
+		const svc = http({
+			baseURL: 'http://b',
+			fetch,
+			backoff: { strategy: 'fixed', min: 0, max: 0 },
+		});
+		const body = new ReadableStream({
+			start(controller) {
+				controller.enqueue(encoder.encode('payload'));
+				controller.close();
+			},
+		});
+		const error = await svc.put('/x', { body }).catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(HttpError);
+		expect((error as HttpError).status).toBe(503);
+		expect(calls).toHaveLength(1);
+	});
+
+	test('path resolution: colons, climbing out, base query', async () => {
+		const { fetch, calls } = stub(() => json({}));
+		const svc = http({ baseURL: 'http://b/api/v1', fetch });
+		await svc.get('items:batchGet');
+		await svc.get('//evil.example/x');
+		await svc.get('\\\\evil.example/x');
+		expect(calls.map((c) => c.url)).toEqual([
+			'http://b/api/v1/items:batchGet',
+			'http://b/api/v1/evil.example/x',
+			'http://b/api/v1/evil.example/x',
+		]);
+		for (const path of ['../admin', '/users/../../x', '%2e%2e/admin']) {
+			await expect(svc.get(path)).rejects.toThrow('resolves outside baseURL');
+		}
+
+		const keyed = http({ baseURL: 'http://b/api?key=abc', fetch });
+		await keyed.get('/users', { query: { page: 2 } });
+		expect(calls.at(-1)?.url).toBe('http://b/api/users?key=abc&page=2');
+	});
+
+	test('HttpError message leaves out the query and credentials', async () => {
+		const fetch = (async (url: string) => {
+			const response = new Response('nope', { status: 401 });
+			Object.defineProperty(response, 'url', { value: url });
+			return response;
+		}) as unknown as typeof globalThis.fetch;
+		const svc = http({ fetch });
+		const error = (await svc
+			.get('https://user:pw@x.example/a', { query: { api_key: 'SECRET' } })
+			.catch((e: unknown) => e)) as HttpError;
+		expect(error.message).toContain('https://x.example/a');
+		expect(error.message).not.toContain('SECRET');
+		expect(error.message).not.toContain('pw');
+	});
+
+	test('health(): one attempt and a short timeout by default', async () => {
+		let n = 0;
+		const hanging = (async (_url: string, init: RequestInit) => {
+			n++;
+			return new Promise<Response>((_resolve, reject) => {
+				init.signal?.addEventListener('abort', () =>
+					reject(init.signal?.reason),
+				);
+			});
+		}) as unknown as typeof globalThis.fetch;
+		const svc = http({ baseURL: 'http://svc', fetch: hanging, timeout: 50 });
+		const started = Date.now();
+		expect((await svc.health()).ok).toBe(false);
+		expect(n).toBe(1);
+		expect(Date.now() - started).toBeLessThan(500);
+
+		// a 503 is not retried either
+		const { fetch, calls } = stub(() => json({}, 503));
+		expect((await http({ baseURL: 'http://svc', fetch }).health()).ok).toBe(
+			false,
+		);
+		expect(calls).toHaveLength(1);
+	});
+
+	test('a GET without a timeout option gets the 30s default', async () => {
+		let signal: AbortSignal | undefined;
+		const fetch = (async (_url: string, init: RequestInit) => {
+			signal = init.signal ?? undefined;
+			return json({});
+		}) as unknown as typeof globalThis.fetch;
+		const realSetTimeout = globalThis.setTimeout;
+		const delays: number[] = [];
+		globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+			delays.push(ms ?? 0);
+			return realSetTimeout(fn, ms);
+		}) as typeof setTimeout;
+		try {
+			await http({ baseURL: 'http://b', fetch }).get('/x');
+		} finally {
+			globalThis.setTimeout = realSetTimeout;
+		}
+		expect(signal).toBeDefined();
+		expect(delays).toContain(30_000);
+	});
+});
+
+describe('review round 2', () => {
+	test('a status past 599 ends as an HttpError, and is not retried', async () => {
+		let hits = 0;
+		const server = createServer((socket) => {
+			socket.once('data', () => {
+				hits++;
+				socket.end(
+					'HTTP/1.1 999 Weird\r\ncontent-type: text/plain\r\ncontent-length: 2\r\n\r\nno',
+				);
+			});
+		});
+		await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+		const { port } = server.address() as AddressInfo;
+		try {
+			const svc = http({
+				baseURL: `http://127.0.0.1:${port}`,
+				backoff: { min: 1, max: 1 },
+			});
+			const error = await svc.get('/x').catch((e: unknown) => e);
+			expect(error).toBeInstanceOf(HttpError);
+			expect((error as HttpError).status).toBe(999);
+			expect((error as HttpError).body).toBe('no');
+			expect(hits).toBe(1);
+			expect((await svc.send('GET', '/x')).status).toBe(999);
+		} finally {
+			server.close();
+		}
+	});
+
+	test('a redirect loop fails once, without retries', async () => {
+		const { fetch, calls } = stub(
+			() => new Response(null, { status: 302, headers: { location: '/loop' } }),
+		);
+		const svc = http({
+			baseURL: 'http://svc',
+			fetch,
+			backoff: { min: 1, max: 1 },
+		});
+		await expect(svc.get('/loop')).rejects.toThrow(TypeError);
+		expect(calls).toHaveLength(21);
+	});
+
+	test('health(): an option passed as undefined keeps the probe default', async () => {
+		const { fetch, calls } = stub(() => json({}, 503));
+		const svc = http({
+			baseURL: 'http://svc',
+			fetch,
+			backoff: { min: 1, max: 1 },
+		});
+		const out = await svc.health({ retries: undefined, timeout: undefined });
+		expect(out.ok).toBe(false);
+		expect(calls).toHaveLength(1);
 	});
 });
