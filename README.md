@@ -47,6 +47,13 @@ plugins, and loads `jose`):
 @rniverse/utils/id         uuid, ulid
 @rniverse/utils/generic    sleep, isBun, safeParseInt, boundedParseInt
 @rniverse/utils/fmt        fmt
+@rniverse/utils/lodash     _, cleanup, pickOne, templated, titleCase
+@rniverse/utils/random     random, getRandomInt (Math.random — not cryptographic)
+@rniverse/utils/seq        sync$seq, async$seq, getCode
+@rniverse/utils/jose       jose (the jose library as a namespace)
+@rniverse/utils/valibot    t (the valibot namespace)
+@rniverse/utils/ajv        ajv (loads the logger, so pino too)
+@rniverse/utils/undici     everything from undici
 @rniverse/utils/patch      opt-in: installs String.prototype.fmt (global mutation)
 ```
 
@@ -54,9 +61,9 @@ plugins, and loads `jose`):
 
 | var | read by | effect |
 |---|---|---|
-| `NODE_ENV` | `logger` | `test` forces pretty output (otherwise JSON unless `LOG_PRETTY` / a TTY) |
+| `NODE_ENV` | `logger` | `test` forces pretty output; `production` keeps JSON even on a TTY (`docker run -t`) |
 | `LOG_LEVEL` | `logger` | `trace`\|`debug`\|`info`\|`warn`\|`error`\|`fatal`\|`silent` (default `info`) |
-| `LOG_PRETTY` | `logger` | `true` forces pretty output even without a TTY |
+| `LOG_PRETTY` | `logger` | `true` forces pretty output, `false` forces JSON; unset: pretty under `NODE_ENV=test` or on a TTY outside production |
 | `MASK_PROPS` | `logger`, `sanitize`, `mask` | comma-separated property names to mask — **replaces** the default list |
 | `SAFE_REQUEST_ID_REGEX` | `trace$.seed` | pattern an inbound `x-request-id` must match (default `^[A-Za-z0-9._-]{1,128}$`) |
 
@@ -84,7 +91,7 @@ environment.required(name: string, fallback?: string): string   // throws if uns
 log: pino.Logger              // the shared instance — createLogger() at import
 createLogger(options?: {
   level?: string                 // default LOG_LEVEL env, else 'info'
-  pretty?: boolean               // default: NODE_ENV=test, LOG_PRETTY=true, or a TTY
+  pretty?: boolean               // default: LOG_PRETTY, else NODE_ENV=test, else a TTY outside production
   redact?: string[]              // default MASK_PROPS env, else the MASK_PROPS enum
   destination?: DestinationStream  // default stdout
 }): pino.Logger
@@ -94,14 +101,21 @@ Each option falls back to its env var, then the built-in default. `log` reads
 the env once, at import — set `LOG_LEVEL` etc. before importing utils.
 
 - **Format** — newline-delimited JSON, except pretty + synchronous when
-  `NODE_ENV=test`, `LOG_PRETTY=true`, or stdout is a TTY.
+  `LOG_PRETTY=true`, `NODE_ENV=test`, or stdout is a TTY and `NODE_ENV` isn't
+  `production`. `LOG_PRETTY=false` forces JSON.
 - **Context** — every line carries `reqId` / `userId` pulled from the current
   request context (see below).
-- **Redaction** — `password`, `hash`, `token`, `accessToken`, `refreshToken`,
-  `secret`, `authorization`, `cookie` (the `MASK_PROPS` enum) are replaced with
-  `***` at the top level and up to two levels deep. `MASK_PROPS=a,b` (env)
-  **replaces** that list; to add to it in code, spread the enum:
-  `createLogger({ redact: [...MASK_PROPS, 'apiKey'] })`.
+- **Redaction** — every name in the `MASK_PROPS` enum (`password`, `hash`,
+  `token`, `accessToken`, `refreshToken`, `idToken`, `access_token`,
+  `refresh_token`, `id_token`, `secret`, `authorization`, `cookie`,
+  `set-cookie`, `apiKey`, `api_key`, `x-api-key`, `privateKey`, `private_key`,
+  `clientSecret`, `client_secret`) is replaced with `***`. Names match
+  case-insensitively, like `mask()` (`X-API-KEY`, `API_KEY`, `Set-Cookie`), at
+  any depth inside plain objects and arrays; inside class instances and child
+  bindings, at the top level and up to two levels deep in the usual spellings.
+  A name pino can't parse (one with a `"`) is warned about and masked by key
+  match only. `MASK_PROPS=a,b` (env) **replaces** the list; to add to it in
+  code, spread the enum: `createLogger({ redact: [...MASK_PROPS, 'pin'] })`.
 - **Extra level** — `log.log(...)` sits at 25, between `debug` and `info`.
 
 ---
@@ -148,12 +162,13 @@ A → B → C shares one `requestId`.
 http(config?: ClientConfig): HttpClient
 
 type ClientConfig = {
-  baseURL?: string
+  baseURL?: string                   // paths resolve under it, keeping its path and query; `../` out of it throws
   headers?: Record<string, string>   // sent on every request
-  timeout?: number                   // ms, per attempt
+  timeout?: number                   // ms per attempt, body included (send(): up to headers). Default 30_000; 0 = none
   retries?: number                   // extra attempts for idempotent calls on net-error / 5xx (default 2)
   backoff?: Partial<Backoff>         // wait between retries (default exponential, 200ms–2s); partial merges over the default
-  propagate?: boolean                // attach trace headers (default true; false for third-party)
+  retryable?: (result, context) => boolean | Promise<boolean>  // what to retry (default: net-error, timeout, 5xx)
+  propagate?: boolean                // trace headers: default only to baseURL's origin; true = every origin; false = never
   health?: string                    // path or absolute URL health() calls (default '/health')
   fetch?: typeof fetch               // override (tests)
 }
@@ -165,12 +180,14 @@ type RequestConfig = {
   timeout?: number
   retries?: number
   backoff?: Partial<Backoff>         // overrides the client's backoff field by field
-  signal?: AbortSignal
+  retryable?: (result, context) => boolean | Promise<boolean>
+  signal?: AbortSignal               // aborts the call, body read included (also for send())
 }
 
 type HttpClient = {
   send(method, path, opts?): Promise<Response>              // raw Response, never throws on status
-  health(opts?): Promise<Result<unknown>>                   // GET the health endpoint; any 2xx is ok; never throws
+  health(opts?): Promise<Result<unknown>>                   // GET the health endpoint; any 2xx is ok; never throws;
+                                                            // 1 attempt, 5s timeout (or the client's if shorter) unless opts say otherwise
   get   <T>(path, opts?): Promise<T>                        // parsed; throws HttpError on non-2xx
   post  <T>(path, opts?): Promise<T>
   put   <T>(path, opts?): Promise<T>
@@ -178,8 +195,25 @@ type HttpClient = {
   delete<T>(path, opts?): Promise<T>
 }
 
-class HttpError extends Error { status: number; body: unknown }
+class HttpError extends Error { status: number; body: unknown }   // message: status + URL without query/credentials
 ```
+
+- **Paths.** Only `http://` / `https://` count as absolute; `items:batchGet`
+  and `//host/x` are paths under `baseURL`. A path that resolves outside the
+  base (`../admin`, `%2e%2e/x`) throws `TypeError`. A query on `baseURL`
+  (`?key=abc`) is kept on every request; the path's own query and `query` win.
+- **Timeouts.** Every attempt is bounded (30s default), and for `get`/`post`/…
+  that includes reading the body. With the default 2 retries a GET to a service
+  that never answers fails after ~3 × 30s plus backoff; set `timeout` /
+  `retries` lower where that is too long.
+- **Retries.** Idempotent methods only, unless a call sets `retries`. A
+  `ReadableStream` body is never retried (it can only be sent once). A
+  `retryable` may read the response body.
+- **Redirects.** Followed by hand (up to 20). When a hop changes origin, only
+  `accept`, `accept-encoding`, `accept-language`, `content-language`,
+  `content-type` and `user-agent` go on — credentials (`authorization`,
+  `cookie`, `x-api-key`, …), the trace headers and custom headers are dropped.
+  303 (and 301/302 after a POST) continue as a body-less GET.
 
 Trace propagation — for the receiving side and for non-`http` clients:
 
@@ -215,7 +249,8 @@ retry<T>(work: ({ attempt, signal }) => Promise<T>, {
 }): Promise<T>
 
 // Fail fast once a dependency keeps failing; one trial call after cooldown.
-new CircuitBreaker({ threshold?: 5, cooldown?: 30_000, trips?: (result) => boolean, on?: { open, trial, close } })
+new CircuitBreaker({ threshold?: 5, cooldown?: 30_000, trialTimeout?: number, trips?: (result) => boolean, on?: { open, trial, close } })
+// trialTimeout: ms before a running trial counts as stuck (default cooldown; never when cooldown is 0)
 breaker.run(work, { signal? })        // throws CircuitOpenError (remaining ms) while open
 breaker.trial(work, { signal? })      // run the trial now, skipping the rest of the cooldown
 breaker.open({ ms? })                 // trip by hand (default ms: cooldown); reset() forces closed
@@ -269,9 +304,12 @@ ulid.extractTime(id: string): number
 ulid.ulidFactory(): () => string        // monotonic factory (guaranteed ordering)
 ```
 
-## Sequences — barrel only
+## Sequences — `@rniverse/utils/seq`
 
-Monotonic counters / prefixed codes.
+Monotonic counters / prefixed codes. **In memory, per process**: a counter
+starts at 1 again after a restart, and two processes hand out the same values.
+Fine for codes unique within one run; never for ids you store or send (use
+`ulid` / `uuid`, or a database sequence).
 
 ```ts
 type SeqOptions = { prefix?: string; type?: 'code' | string; length?: number; radix?: number }
@@ -281,7 +319,7 @@ sync$seq.get(options?): () => string                     // sync counter
 sync$seq.next.seq(): () => bigint
 sync$seq.next.code(prefix?): () => string
 
-async$seq.get(options?): () => Promise<string>           // concurrency-safe counter
+async$seq.get(options?): () => Promise<string>           // the same counter behind a Promise
 async$seq.next.seq(): () => Promise<bigint>
 async$seq.next.code(prefix?): () => Promise<string>
 ```
@@ -294,7 +332,7 @@ Web Crypto, no deps.
 
 ```ts
 randomToken(bytes = 32): string                 // CSPRNG, base64url
-randomInt(min: number, max: number): number     // CSPRNG, inclusive, unbiased
+randomInt(min: number, max: number): number     // CSPRNG, inclusive, unbiased; safe-integer bounds, range <= 2^48
 sha256hex(value: string): Promise<string>       // hex
 ```
 
@@ -307,7 +345,7 @@ first call throws a clear message if it isn't installed.
 
 ```ts
 password.hash(plain: string): Promise<string>
-password.verify(plain: string, digest: string): Promise<boolean>
+password.verify(plain: string, digest: string): Promise<boolean>   // false for a malformed digest too
 
 // custom argon2 settings — partial, unset fields keep PASSWORD_DEFAULTS
 const strong = new Password({ memoryCost: 131_072, timeCost: 4 });
@@ -317,7 +355,7 @@ const strong = new Password({ memoryCost: 131_072, timeCost: 4 });
 `timeCost: 3`, `parallelism: 4`, `hashLength: 32`). `verify` needs no settings
 — a digest from any instance verifies with any other.
 
-## JWT — barrel only
+## JWT — `@rniverse/utils/jose`
 
 ```ts
 jose        // the whole `jose` library, re-exported (so you don't add a second dependency)
@@ -354,7 +392,7 @@ duration.toMs(input: string): number
 
 ---
 
-## Data helpers — `_` (barrel only)
+## Data helpers — `@rniverse/utils/lodash`
 
 `es-toolkit` (lodash-compatible) plus `get` / `set` / `has` from `es-toolkit/compat`
 and four extras. Also exported as standalone functions.
@@ -362,7 +400,8 @@ and four extras. Also exported as standalone functions.
 ```ts
 _                                       // the combined namespace
 
-cleanup(obj, clear = isNil): any        // recursively drop nil (or `clear`-matching) values; non-mutating
+cleanup(obj, clear = isNil): any        // recursively drop nil (or `clear`-matching) values; non-mutating;
+                                        // walks plain objects and class instances, keeps Date/Buffer/Map/URL/… as is
 pickOne<T>(obj, keys: string | string[], default?): any   // first non-nil value among the paths
 templated(template: Record<string, TemplateConfig>, input: TObject): TObject
 titleCase(str: string): string          // 'hello_world' -> 'Hello World'
@@ -374,11 +413,18 @@ type TemplateConfig = { hardcode?; getters?: string[]; now?: boolean; default?: 
 
 ```ts
 sanitize<T>(obj: T, keys = secrets(), opts?: { deep?: boolean }): Partial<T>   // drop keys
+isWalkable(value: unknown): boolean   // whether sanitize / mask / cleanup look inside value
 mask<T>(obj: T, keys = secrets(), maskWith = '***', opts?: { deep?: boolean }): T  // replace values
 secrets(): string[]   // MASK_PROPS env (comma-separated), else the MASK_PROPS enum — same list the logger masks
 ```
 
-Shallow by default; `{ deep: true }` walks nested objects and arrays.
+Shallow by default; `{ deep: true }` walks nested objects and arrays. Keys
+match case-insensitively. Plain objects, `Object.create(proto)` objects and
+class instances are walked and come back as plain objects (own enumerable
+properties); built-in values — Date, RegExp, URL, Map, Set, Error,
+ArrayBuffer and its views (Buffer), Blob, Headers, … — are kept as is
+(`isWalkable(value)` tells which). A cycle becomes `'[Circular]'`; a
+`__proto__` key from `JSON.parse` stays an ordinary key.
 
 ## String format — `@rniverse/utils/fmt`
 
@@ -387,8 +433,9 @@ fmt(template: string, params: object): string
 fmt(template: string, ...positional: (string | number)[]): string
 ```
 
-`'Hi {user.name}'.` … supports dot paths, positional `{0}`, case-insensitive key
-fallback, nil-safe. `import '@rniverse/utils/patch'` additionally installs
+`'Hi {user.name}'.` … supports dot paths, positional `{0}`, getters
+(`fmt('{host}', new URL(…))`), case-insensitive key fallback, nil-safe. Members
+of `Object.prototype` (`{constructor}`, `{toString}`) are never looked up. `import '@rniverse/utils/patch'` additionally installs
 `String.prototype.fmt` (global mutation — opt-in only).
 
 ---
@@ -396,11 +443,11 @@ fallback, nil-safe. `import '@rniverse/utils/patch'` additionally installs
 ## Validation
 
 ```ts
-t                    // the whole `valibot` namespace (barrel only)
-ajv                  // a configured Ajv instance: allErrors + ajv-formats + ajv-keywords, pino as logger
+t                    // the whole `valibot` namespace (`@rniverse/utils/valibot`)
+ajv                  // `@rniverse/utils/ajv`: allErrors + ajv-formats + ajv-keywords, pino as logger
 ```
 
-## HTTP primitives — barrel only
+## HTTP primitives — `@rniverse/utils/undici`
 
 ```ts
 export * from 'undici'   // fetch, Client, Pool, Agent, request, Headers, …
@@ -415,7 +462,7 @@ safeParseInt(value: unknown, fallback = 0, radix = 10): number
 boundedParseInt(value: unknown, opts: { min?: number; max?: number; fallback?: number }): number
 ```
 
-## Non-secure random — barrel only
+## Non-secure random — `@rniverse/utils/random`
 
 ```ts
 random.int(min: number, max: number): number     // Math.random — NOT cryptographic

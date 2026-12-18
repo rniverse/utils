@@ -2,8 +2,7 @@
 
 Every default value utils applies when a caller doesn't pass one: environment
 variables, function parameters, option objects, and fixed constants that
-behave like defaults. Values are taken from the source on `main` (commit
-`84e3310`); the file each lives in is listed so it can be re-checked.
+behave like defaults. Values are taken from the source on `review/hardening`; the file each lives in is listed so it can be re-checked.
 
 Units: all durations are **milliseconds** unless the row says otherwise.
 
@@ -15,7 +14,7 @@ Built-in default lists and settings live in `lib/enum/` and are importable
 
 | Enum | Value | Used by |
 |---|---|---|
-| `MASK_PROPS` | `password`, `hash`, `token`, `accessToken`, `refreshToken`, `secret`, `authorization`, `cookie` | logger redaction, `sanitize`, `mask` |
+| `MASK_PROPS` | `password`, `hash`, `token`, `accessToken`, `refreshToken`, `idToken`, `access_token`, `refresh_token`, `id_token`, `secret`, `authorization`, `cookie`, `set-cookie`, `apiKey`, `api_key`, `x-api-key`, `privateKey`, `private_key`, `clientSecret`, `client_secret` (matched case-insensitively) | logger redaction, `sanitize`, `mask` |
 | `MASK_CENSOR` | `***` | logger redaction, `mask` |
 | `SAFE_REQUEST_ID_REGEX` | `^[A-Za-z0-9._-]{1,128}$` | `trace$.seed` |
 | `PASSWORD_DEFAULTS` | `argon2id`, `memoryCost: 65_536` (KiB), `timeCost: 3`, `parallelism: 4`, `hashLength: 32` | `password`, `new Password()` |
@@ -35,7 +34,7 @@ Each env var sits between an explicit option (wins) and the built-in default
 | Setting | Code option | Env var | Built-in default | Catch |
 |---|---|---|---|---|
 | Log level | `createLogger({ level })` | `LOG_LEVEL` | `info` | The shared `log` is created at import, so for `log` the env var must be set **before** utils is imported. At runtime pino's `log.level = 'debug'` still works. |
-| Pretty vs JSON logs | `createLogger({ pretty })` | `NODE_ENV=test` or `LOG_PRETTY=true` (or a TTY) | JSON | Same import-time catch for `log`. |
+| Pretty vs JSON logs | `createLogger({ pretty })` | `LOG_PRETTY=true`/`false`, else `NODE_ENV=test`, else a TTY unless `NODE_ENV=production` | JSON | Same import-time catch for `log`. |
 | Masked property names | `createLogger({ redact })`; `sanitize(obj, keys)` / `mask(obj, keys)` | `MASK_PROPS` (comma-separated) | `MASK_PROPS` enum | **The env var replaces the list, it doesn't add to it** — `MASK_PROPS=apiKey` stops masking `password`. Read on every `sanitize`/`mask` call and every `createLogger()`; again, `log` sees it as of import. |
 | Accepted inbound request id | — none; env only | `SAFE_REQUEST_ID_REGEX` | `SAFE_REQUEST_ID_REGEX` enum | Read on every `trace$.seed` call (compiled once per distinct value). An invalid pattern throws on the first inbound request, naming the env var. |
 
@@ -48,7 +47,7 @@ README, is read by `@rniverse/connectors`, not by utils.
 
 | Value | Fixed at |
 |---|---|
-| Redaction depth | each masked prop at the top level and up to two levels deep (`x`, `*.x`, `*.*.x`) |
+| Redaction depth | any depth (up to 32) inside plain objects and arrays, matched case-insensitively; inside class instances and child bindings, the top level and two levels down (`x`, `*.x`, `*.*.x`) in the spellings as written / lower / UPPER / Capitalised / Title-Case |
 | Redaction text | `***` (`MASK_CENSOR`) |
 | Extra level | `log` = 25 |
 | Fields added to every line | `reqId`, `userId` from the request context |
@@ -62,7 +61,10 @@ README, is read by `@rniverse/connectors`, not by utils.
 | Which methods retry by default | `GET` `HEAD` `PUT` `DELETE` `OPTIONS` (others need a per-call `retries`) |
 | Trace header names | `x-request-id`, `x-user-id` |
 | Request body encoding | anything `fetch` can send natively goes out as-is with no `content-type` set by utils: string, `Blob` / `File`, `FormData` (fetch adds the multipart boundary), `URLSearchParams`, `ReadableStream`, `ArrayBuffer`, typed arrays / `Buffer` / `DataView`. Anything else (a plain object, array, number…) is JSON-encoded with `content-type: application/json`. An explicit `content-type` header still wins. |
-| Streamed bodies and retries | a `ReadableStream` can be read once, so a retried request with a stream body fails its retry — keep `retries` at 0 for streams |
+| Streamed bodies and retries | a `ReadableStream` can be read once, so a call with a stream body is never retried, whatever `retries` says |
+| Redirects | followed by hand, at most 20 hops. On a hop to another origin only `accept`, `accept-encoding`, `accept-language`, `content-language`, `content-type`, `user-agent` are kept (credentials, trace and custom headers are dropped). 303, and 301/302 after a `POST`, continue as a body-less `GET`. A redirect that would resend a stream body, or leaves http(s), is returned as is. |
+| Path resolution | only `http://` / `https://` paths are absolute; anything else resolves under `baseURL`, keeping its path and query. A path resolving outside the base throws `TypeError`. |
+| `HttpError` message | `<status> <statusText> — <url>` with the URL's query, fragment and credentials removed |
 | Response parsing | JSON when `content-type` contains `json`, else text; `204` / `205` / empty → `undefined` |
 | Error on non-2xx | `get` / `post` / `put` / `patch` / `delete` throw `HttpError`; only `send` returns the raw `Response` |
 
@@ -83,7 +85,7 @@ README, is read by `@rniverse/connectors`, not by utils.
 | Value | Fixed at |
 |---|---|
 | `randomToken` encoding | base64url (only the byte count is a parameter) |
-| `randomInt` range | draws from 32 bits, so `max − min` must stay below 2^32 |
+| `randomInt` range | draws from 48 bits, so `max − min + 1` must be at most 2^48; `min` / `max` must be safe integers |
 
 **Parsing and formatting**
 
@@ -93,7 +95,8 @@ README, is read by `@rniverse/connectors`, not by utils.
 | Blank env values (`env.ts`) | `''` or whitespace counts as unset |
 | `fmt` placeholders (`fmt.ts`) | `{key}` syntax (dot paths allowed); a key that doesn't match exactly falls back to a case-insensitive match; an unknown key is left in the text as-is |
 | `templated` `now` (`lodash.ts`) | ISO 8601 string (`new Date().toISOString()`) |
-| Sequence counters (`seq.ts`) | each generator starts at 1 |
+| Sequence counters (`seq.ts`) | each generator starts at 1, in memory, per process — values repeat after a restart and across processes |
+| `fmt` lookups (`fmt.ts`) | own and inherited properties (getters such as `URL#host`), never members of `Object.prototype` |
 
 **Resilience** (`resilience/`) — deliberate, part of the design (`docs/resilience.md`):
 
@@ -102,7 +105,7 @@ README, is read by `@rniverse/connectors`, not by utils.
 | `resilient` retrying `CircuitOpenError` | never |
 | Caller abort | never retried, never counted by a breaker |
 | Breaker counting | consecutive failures only (no failure-rate window) |
-| Stuck half-open trial | expires after the breaker's `cooldown` (no separate setting) |
+| Stuck half-open trial | expires after `trialTimeout` (default the breaker's `cooldown`; never when `cooldown` is 0) |
 | Longest single timer | `MAX_TIMER_MS` = 2_147_483_647 — the runtime's `setTimeout` limit, not a choice |
 
 ## Environment variables
@@ -113,8 +116,8 @@ whitespace-only value counts as **unset**, so the fallback applies.
 | Variable | Default | Effect | Source |
 |---|---|---|---|
 | `LOG_LEVEL` | `info` | pino log level | `logger.ts` |
-| `LOG_PRETTY` | unset | `true` forces pretty logs | `logger.ts` |
-| `NODE_ENV` | unset | `test` forces pretty logs | `logger.ts` |
+| `LOG_PRETTY` | unset | `true` forces pretty logs, `false` forces JSON | `logger.ts` |
+| `NODE_ENV` | unset | `test` makes logs pretty; `production` keeps them JSON even on a TTY | `logger.ts` |
 | `MASK_PROPS` | the `MASK_PROPS` enum | comma-separated property names to mask — **replaces** the default list | `sanitize.ts` (`secrets()`), used by `logger.ts` |
 | `SAFE_REQUEST_ID_REGEX` | the `SAFE_REQUEST_ID_REGEX` enum | pattern an inbound `x-request-id` must match to be adopted | `request.ts` |
 
@@ -131,26 +134,27 @@ no options, created at import.
 |---|---|
 | Level | `level`, else `LOG_LEVEL`, else `info` |
 | Extra level | `log` = 25 (between `debug` 20 and `info` 30), call as `log.log(...)` |
-| Output | `pretty`, else pretty (colourised, synchronous) when `NODE_ENV=test`, or `LOG_PRETTY=true`, or stdout is a TTY; otherwise newline-delimited JSON |
+| Output | `pretty`, else `LOG_PRETTY` (`true` / `false`), else pretty (colourised, synchronous) when `NODE_ENV=test`, or stdout is a TTY and `NODE_ENV` isn't `production`; otherwise newline-delimited JSON |
 | Destination | `destination`, else stdout |
 | Pretty timestamp | `yyyy-mm-dd HH:MM:ss l` |
 | Pretty hides | `reqId`, `userId`, `pid`, `hostname` (reqId/userId are prefixed onto the message instead) |
 | Mixed into every line | `reqId`, `userId` from the current request context |
 | Redaction censor | `***` (`MASK_CENSOR`) |
-| Redacted props | `redact`, else `MASK_PROPS` env, else the `MASK_PROPS` enum — each at the top level and up to two levels deep (`x`, `*.x`, `*.*.x`, so `req.headers.cookie` is covered) |
+| Redacted props | `redact`, else `MASK_PROPS` env, else the `MASK_PROPS` enum — matched case-insensitively at any depth in plain objects and arrays (like `mask`), and via pino redact paths at the top level and two levels deep for class instances and child bindings. A name pino can't parse (with `"`, `[`, `]` or `\`) is warned about and left to the key match. |
 
 ## HTTP client — `http()`, `lib/utils/request.ts`
 
 | Option | Default | Notes |
 |---|---|---|
-| `baseURL` | none | paths must then be absolute URLs |
+| `baseURL` | none | paths must then be absolute URLs. With one, a path can't resolve outside it; its query is kept on every request |
 | `headers` | none | a per-call header of the same name wins |
-| `timeout` (client or per call) | `0` = no limit | per **attempt**; a timed-out attempt rejects with `TimeoutError` |
+| `timeout` (client or per call) | `30_000`; `0` = no limit | per **attempt**, reading the response body included (`send()`: up to the headers); a timed-out attempt rejects with `TimeoutError`. With the default retries, a GET to a silent service gives up after ~3 × 30s + backoff |
 | `retries` (client or per call) | `2` for `GET` `HEAD` `PUT` `DELETE` `OPTIONS`; `0` for everything else (`POST`, `PATCH`) | extra attempts after the first |
 | `retryable` (client or per call) | retry on a network error, a timeout, or a `5xx` response | `(result, context) => boolean` over `{ ok, data: Response } \| { ok: false, error }` — e.g. add `429`. Decides *which* outcomes retry; `retries` still decides how many, and `POST`/`PATCH` still need `retries` set. Per call overrides client. A caller abort is never retried. |
 | `backoff` (client or per call) | `{ strategy: 'exponential', min: 200, max: 2_000 }` → waits 200, 400, 800 … capped at 2000 | partial: unset fields keep the default; per-call overrides client field by field. Differs from `retry`'s own default (10ms–3s) on purpose — HTTP retries back off harder |
-| `propagate` | `true` | adds trace headers to outbound calls |
+| `propagate` | only to the `baseURL` origin | adds trace headers to outbound calls; `true` = every origin, `false` = none. No `baseURL` → none unless `true` |
 | `health` | `/health` | path (relative to `baseURL`) or absolute URL `health()` GETs; any `2xx` → `{ ok: true, data }`, anything else → `{ ok: false, error }`, never throws |
+| `health()` attempts / timeout | 1 attempt; `5_000` (or the client's `timeout` if shorter) | per-call options passed to `health(options)` win |
 | `fetch` | the global `fetch` | |
 | Request `content-type` | `application/json` when the body is JSON-encoded; none when sent as-is (string, `Blob`/`File`, `FormData`, `URLSearchParams`, stream, `ArrayBuffer`, typed array / `Buffer`) | an explicit header wins |
 | Accepted inbound request id (`trace$.seed`) | `SAFE_REQUEST_ID_REGEX` env, else `^[A-Za-z0-9._-]{1,128}$` | anything else is ignored and a fresh id generated |
@@ -196,6 +200,7 @@ With defaults, exponential waits: 10, 20, 40, 80, 160, 320, 640, 1280, 2560,
 |---|---|
 | `threshold` | `5` consecutive counted failures (integer ≥ 1) |
 | `cooldown` | `30_000` |
+| `trialTimeout` | `cooldown`; never when `cooldown` is `0` — how long a half-open trial may run before the next caller counts it as stuck |
 | `trips` | `(result) => !result.ok` — every error counts, no success does |
 | `open({ ms })` | `ms` = the breaker's `cooldown` |
 
@@ -225,9 +230,11 @@ With defaults, exponential waits: 10, 20, 40, 80, 160, 320, 640, 1280, 2560,
 | `sanitize(obj, keys, options)` | `keys = secrets()`, shallow (`deep: false`) |
 | `mask(obj, keys, maskWith, options)` | `keys = secrets()`, `maskWith = '***'` (`MASK_CENSOR`), shallow (`deep: false`) |
 
-Same list as the logger's redaction, from the same `secrets()` — the two can't
-drift apart. `sanitize` / `mask` match keys at any depth when `deep: true`;
-the logger masks up to two levels deep.
+Same list as the logger's redaction, from the same `secrets()`, matched
+case-insensitively by both. `sanitize` / `mask` match keys at any depth when
+`deep: true`, walking plain objects and class instances and keeping built-in
+values (Date, Buffer, Map, URL, Error, …) as is — see `isWalkable`. A cycle
+becomes `'[Circular]'`.
 
 ## Crypto — `lib/utils/crypto.ts`
 

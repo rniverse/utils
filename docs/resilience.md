@@ -444,9 +444,12 @@ instead of one.
   no trial running" and the claim of the slot (`trial = { startedAt, token }`)
   happen before the first `await`. JavaScript runs that block without
   interleaving, so two concurrent callers can never both become the trial.
-- **A stuck trial expires.** If the trial is still running `cooldown` ms after
-  it started (hung, non-abortable work, no attempt timeout), the next caller
-  treats it as failed: reopen with a fresh cooldown. Without this, one hung
+- **A stuck trial expires.** If the trial is still running `trialTimeout` ms
+  (default: `cooldown`) after it started (hung, non-abortable work, no attempt
+  timeout), the next caller treats it as failed: reopen with a fresh cooldown.
+  With `cooldown: 0` and no `trialTimeout` a trial never expires this way —
+  otherwise every call arriving during a healthy trial would declare it stuck
+  and reopen the circuit. Without this, one hung
   trial would hold the slot forever and every caller would get
   `CircuitOpenError` permanently. The late outcome of an expired trial is
   ignored — its `token` no longer matches.
@@ -454,7 +457,7 @@ instead of one.
   trial isn't settled until the predicate is; concurrent callers keep getting
   `CircuitOpenError` until then.
 - **A `trips` that never settles.** Nothing times the predicate itself. In
-  half-open, the stuck-trial expiry above frees the slot after `cooldown`. In
+  half-open, the stuck-trial expiry above frees the slot after `trialTimeout`. In
   closed state, `run()` never settles, so the caller hangs — unless the call
   goes through `resilient` with a total timeout (§9), which bounds it. Keep
   `trips` to in-memory checks; async is for the rare case that needs it.
