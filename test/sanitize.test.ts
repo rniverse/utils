@@ -185,3 +185,63 @@ describe('review/hardening fixes', () => {
 		});
 	});
 });
+
+describe('value objects (review round 2)', () => {
+	/** Shaped like bson's ObjectId: internal fields, `_bsontype`, `toJSON`. */
+	class ObjectIdLike {
+		readonly _bsontype = 'ObjectId';
+		readonly buffer = new Uint8Array([1, 2, 3]);
+		toJSON() {
+			return '010203';
+		}
+	}
+	class Money {
+		constructor(readonly cents: number) {}
+		toJSON() {
+			return `${this.cents}c`;
+		}
+	}
+	class Model {
+		constructor(private readonly fields: Record<string, unknown>) {}
+		toJSON() {
+			return { ...this.fields };
+		}
+	}
+
+	test('a bson value and an object whose JSON is a string are kept as is', () => {
+		const id = new ObjectIdLike();
+		const price = new Money(5);
+		const out = mask(
+			{ row: { _id: id, price, password: 'p' } },
+			undefined,
+			'***',
+			{
+				deep: true,
+			},
+		);
+		expect(out.row._id).toBe(id);
+		expect(out.row.price).toBe(price);
+		expect(out.row.password).toBe('***');
+		expect(
+			sanitize({ row: { _id: id } }, ['password'], { deep: true }).row?._id,
+		).toBe(id);
+	});
+
+	test('an object whose JSON is an object is masked through that form', () => {
+		const user = new Model({ name: 'n', password: 'p' });
+		expect(mask(user)).toEqual({ name: 'n', password: '***' } as never);
+		expect(sanitize({ user }, undefined, { deep: true })).toEqual({
+			user: { name: 'n' },
+		} as never);
+	});
+
+	test('a toJSON that throws keeps the value as is', () => {
+		const odd = {
+			password: 'p',
+			toJSON() {
+				throw new Error('no');
+			},
+		};
+		expect(mask({ odd }, undefined, '***', { deep: true }).odd).toBe(odd);
+	});
+});

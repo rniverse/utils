@@ -317,3 +317,32 @@ describe('cleanup walks class instances (review/hardening)', () => {
 		expect(out.map).toBe(map);
 	});
 });
+
+describe('cleanup keeps value objects (review round 2)', () => {
+	test('an ObjectId-like value and a toJSON value are not taken apart', () => {
+		class ObjectIdLike {
+			readonly _bsontype = 'ObjectId';
+			readonly id = new Uint8Array([1]);
+			toJSON() {
+				return '01';
+			}
+		}
+		class Stamp {
+			#ms = 1;
+			toJSON() {
+				return new Date(this.#ms).toISOString();
+			}
+		}
+		const id = new ObjectIdLike();
+		const at = new Stamp();
+		const out = _.cleanup({ row: { id, at, gone: null } });
+		expect(out.row.id).toBe(id);
+		expect(out.row.at).toBe(at);
+		expect('gone' in out.row).toBe(false);
+	});
+
+	test('an object whose JSON is an object is cleaned through that form', () => {
+		const doc = { toJSON: () => ({ a: 1, b: null }) };
+		expect(_.cleanup({ doc })).toEqual({ doc: { a: 1 } });
+	});
+});

@@ -9,7 +9,8 @@ export type LoggerOptions = {
 	 */
 	pretty?: boolean;
 	/**
-	 * Property names to mask, at the top level and up to two levels deep.
+	 * Property names to mask, in any case and at any depth — in logged
+	 * objects, class instances, Errors and child-logger bindings.
 	 * Default: `secrets()` — `MASK_PROPS` env, else the built-in list.
 	 */
 	redact?: string[];

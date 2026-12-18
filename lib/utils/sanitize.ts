@@ -42,24 +42,69 @@ const VALUE_TYPES = [
 	String,
 ].filter((type) => typeof type === 'function');
 
+/** A bson value (ObjectId, Decimal128, Long, …) names its type in `_bsontype`. */
+const __bson = (value: object): boolean =>
+	typeof (value as { _bsontype?: unknown })._bsontype === 'string';
+
+/** An object that decides its own JSON form. */
+const __hasToJSON = (
+	value: object,
+): value is { toJSON(key: string): unknown } =>
+	typeof (value as { toJSON?: unknown }).toJSON === 'function';
+
+/** A built-in value type, a typed array / Buffer, or a SharedArrayBuffer. */
+const __builtin = (value: object): boolean =>
+	ArrayBuffer.isView(value) ||
+	(typeof SharedArrayBuffer === 'function' &&
+		value instanceof SharedArrayBuffer) ||
+	VALUE_TYPES.some((type) => value instanceof type);
+
 /**
- * Whether a walk (`sanitize`, `mask`, `cleanup`) should look inside `value`:
- * any non-array object — plain, `Object.create(proto)` or a class instance —
- * except the built-in value types (Date, RegExp, URL, Map, Set, Error,
- * ArrayBuffer and its views such as Buffer, Blob, Headers, …), which are kept
- * as is. Walking a Date with `Object.entries` turned it into `{}`; skipping
- * class instances let `mask(new User(...))` return the password in clear.
+ * Whether a walk (`sanitize`, `mask`, `cleanup`) should look inside `value`
+ * as it is: any non-array object — plain, `Object.create(proto)` or a class
+ * instance — except
+ * - the built-in value types (Date, RegExp, URL, Map, Set, Error, ArrayBuffer
+ *   and its views such as Buffer, Blob, Headers, …),
+ * - bson values (`_bsontype`: ObjectId, Decimal128, Long, …),
+ * - objects with a `toJSON` method (a Money, a date-library class, a Mongoose
+ *   document), whose fields are internals — see `walkTarget`.
+ *
+ * Walking a Date with `Object.entries` turned it into `{}`, and an ObjectId
+ * into its internal bytes; skipping every class instance let
+ * `mask(new User(...))` return the password in clear.
  */
 export function isWalkable(value: unknown): value is Record<string, unknown> {
 	if (typeof value !== 'object' || value === null) return false;
-	if (Array.isArray(value) || ArrayBuffer.isView(value)) return false;
-	if (
-		typeof SharedArrayBuffer === 'function' &&
-		value instanceof SharedArrayBuffer
-	) {
-		return false;
+	if (Array.isArray(value)) return false;
+	if (__bson(value) || __hasToJSON(value)) return false;
+	const proto = Object.getPrototypeOf(value);
+	// A plain object is never a built-in; skip the instanceof checks.
+	return proto === Object.prototype || proto === null || !__builtin(value);
+}
+
+/**
+ * What a walk looks inside for `value`, or `undefined` to keep `value` as is.
+ * - an array, or an object that `isWalkable`: the value itself;
+ * - an object with `toJSON` (not a built-in or bson value): what `toJSON()`
+ *   returns — the form `JSON.stringify` would print — when that is an array or
+ *   a walkable object. So a model whose `toJSON()` gives its fields is still
+ *   masked, while a Money whose `toJSON()` gives `"5c"` is kept as the Money.
+ *   A `toJSON` that throws keeps the value as is.
+ */
+export function walkTarget(
+	value: unknown,
+): Record<string, unknown> | unknown[] | undefined {
+	if (Array.isArray(value) || isWalkable(value)) return value;
+	if (typeof value !== 'object' || value === null) return undefined;
+	if (!__hasToJSON(value) || __bson(value) || __builtin(value)) {
+		return undefined;
 	}
-	return !VALUE_TYPES.some((type) => value instanceof type);
+	try {
+		const json = value.toJSON('');
+		return Array.isArray(json) || isWalkable(json) ? json : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /** What a deep walk puts where an object contains itself. */
@@ -95,13 +140,12 @@ function __rebuild(
 	const ancestors = new WeakSet<object>();
 
 	const walk = (value: unknown): unknown => {
-		const array = Array.isArray(value);
-		if (!array && !isWalkable(value)) return value;
-		const node = value as object;
+		const node = walkTarget(value);
+		if (node === undefined) return value;
 		if (ancestors.has(node)) return CIRCULAR;
 		ancestors.add(node);
 		try {
-			if (array) return (value as unknown[]).map(walk);
+			if (Array.isArray(node)) return node.map(walk);
 			const out: Record<string, unknown> = {};
 			for (const [k, v] of Object.entries(node)) {
 				const decided = decide(k);
@@ -122,8 +166,10 @@ function __rebuild(
  * to strip matching keys anywhere in a nested structure.
  *
  * Plain objects and class instances are copied into plain objects (own
- * enumerable properties only); built-in values such as Date or Buffer are
- * kept as is. See `isWalkable`.
+ * enumerable properties only; for an object with `toJSON`, the fields of its
+ * JSON form); built-in values such as Date or Buffer, bson values such as
+ * ObjectId, and objects whose JSON form is not an object are kept as is. See
+ * `walkTarget`.
  *
  * Default keys: `secrets()` — the `MASK_PROPS` env var, else the built-in list.
  */
