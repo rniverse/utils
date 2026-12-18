@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { type AddressInfo, createServer } from 'node:net';
 import { cxt$req } from '@utils/context';
 import { HttpError, http, trace$ } from '@utils/request';
 
@@ -751,5 +752,60 @@ describe('review/hardening fixes', () => {
 		}
 		expect(signal).toBeDefined();
 		expect(delays).toContain(30_000);
+	});
+});
+
+describe('review round 2', () => {
+	test('a status past 599 ends as an HttpError, and is not retried', async () => {
+		let hits = 0;
+		const server = createServer((socket) => {
+			socket.once('data', () => {
+				hits++;
+				socket.end(
+					'HTTP/1.1 999 Weird\r\ncontent-type: text/plain\r\ncontent-length: 2\r\n\r\nno',
+				);
+			});
+		});
+		await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+		const { port } = server.address() as AddressInfo;
+		try {
+			const svc = http({
+				baseURL: `http://127.0.0.1:${port}`,
+				backoff: { min: 1, max: 1 },
+			});
+			const error = await svc.get('/x').catch((e: unknown) => e);
+			expect(error).toBeInstanceOf(HttpError);
+			expect((error as HttpError).status).toBe(999);
+			expect((error as HttpError).body).toBe('no');
+			expect(hits).toBe(1);
+			expect((await svc.send('GET', '/x')).status).toBe(999);
+		} finally {
+			server.close();
+		}
+	});
+
+	test('a redirect loop fails once, without retries', async () => {
+		const { fetch, calls } = stub(
+			() => new Response(null, { status: 302, headers: { location: '/loop' } }),
+		);
+		const svc = http({
+			baseURL: 'http://svc',
+			fetch,
+			backoff: { min: 1, max: 1 },
+		});
+		await expect(svc.get('/loop')).rejects.toThrow(TypeError);
+		expect(calls).toHaveLength(21);
+	});
+
+	test('health(): an option passed as undefined keeps the probe default', async () => {
+		const { fetch, calls } = stub(() => json({}, 503));
+		const svc = http({
+			baseURL: 'http://svc',
+			fetch,
+			backoff: { min: 1, max: 1 },
+		});
+		const out = await svc.health({ retries: undefined, timeout: undefined });
+		expect(out.ok).toBe(false);
+		expect(calls).toHaveLength(1);
 	});
 });

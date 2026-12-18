@@ -284,14 +284,32 @@ const NULL_BODY = new Set([101, 103, 204, 205, 304]);
  */
 async function __buffer(response: Response): Promise<Response> {
 	const bytes = await response.arrayBuffer();
-	const empty = NULL_BODY.has(response.status) || bytes.byteLength === 0;
+	const { status } = response;
+	const empty = NULL_BODY.has(status) || bytes.byteLength === 0;
+	// `new Response` takes only 200-599; a server can send anything from 100
+	// to 999. Build the copy with a stand-in and put the real status back, so
+	// a 999 still ends as an HttpError, not a RangeError.
+	const constructible = status >= 200 && status <= 599;
 	const copy = new Response(empty ? null : bytes, {
-		status: response.status,
+		status: constructible ? status : 500,
 		statusText: response.statusText,
 		headers: response.headers,
 	});
-	Object.defineProperty(copy, 'url', { value: response.url });
-	Object.defineProperty(copy, 'redirected', { value: response.redirected });
+	return __like(copy, response);
+}
+
+/**
+ * Give `copy` the status, `ok`, `url` and `redirected` of `original` — the
+ * parts `new Response` and `clone()` can't carry over (a status past 599, the
+ * url of a fetched response).
+ */
+function __like(copy: Response, original: Response): Response {
+	if (copy.status !== original.status) {
+		Object.defineProperty(copy, 'status', { value: original.status });
+		Object.defineProperty(copy, 'ok', { value: original.ok });
+	}
+	Object.defineProperty(copy, 'url', { value: original.url });
+	Object.defineProperty(copy, 'redirected', { value: original.redirected });
 	return copy;
 }
 
@@ -306,10 +324,22 @@ async function __discard(response: Response): Promise<void> {
 	await body.cancel().catch(() => {});
 }
 
-/** Retry on a network error / timeout, or a 5xx response. */
+/**
+ * Too many redirects. A TypeError like fetch's own, but never retried: the
+ * loop is in the server's config and will be there on the next attempt too.
+ */
+class RedirectLoopError extends TypeError {
+	override name = 'RedirectLoopError';
+}
+
+/**
+ * Retry on a network error / timeout (but not a redirect loop), or a 5xx
+ * response. A status past 599 is not a 5xx.
+ */
 function __transient(result: Outcome<Response>): boolean {
-	if (!result.ok) return true;
-	return result.data.status >= 500;
+	if (!result.ok) return !(result.error instanceof RedirectLoopError);
+	const { status } = result.data;
+	return status >= 500 && status <= 599;
 }
 
 const REDIRECT = new Set([301, 302, 303, 307, 308]);
@@ -378,7 +408,7 @@ async function __fetch(
 		if (!toGet && body instanceof ReadableStream) return response;
 		if (hop >= MAX_REDIRECTS) {
 			await __discard(response);
-			throw new TypeError(`http: more than ${MAX_REDIRECTS} redirects`);
+			throw new RedirectLoopError(`http: more than ${MAX_REDIRECTS} redirects`);
 		}
 		if (toGet) {
 			method = 'GET';
@@ -493,7 +523,10 @@ export function http(config: ClientConfig = {}) {
 				// copy, so reading the body there doesn't break that.
 				const seen: Outcome<Response> =
 					read && result.ok
-						? { ok: true, data: result.data.clone() as Response }
+						? {
+								ok: true,
+								data: __like(result.data.clone() as Response, result.data),
+							}
 						: result;
 				const again = await retryable(seen, context);
 				// A response thrown away for a retry still holds its connection
@@ -544,10 +577,17 @@ export function http(config: ClientConfig = {}) {
 			? Math.min(config.timeout, HEALTH_TIMEOUT)
 			: HEALTH_TIMEOUT;
 		try {
+			// An option passed as `undefined` keeps the probe default — it
+			// must not bring back the client's 3 × 30s.
+			const given = Object.fromEntries(
+				Object.entries(options ?? {}).filter(
+					([, value]) => value !== undefined,
+				),
+			) as RequestConfig;
 			const data = await request('GET', config.health ?? HEALTH, {
 				retries: 0,
 				timeout: limit,
-				...options,
+				...given,
 			});
 			return { ok: true, data };
 		} catch (error) {

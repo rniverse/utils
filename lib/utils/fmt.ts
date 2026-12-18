@@ -4,28 +4,51 @@
 
 import * as lodash from 'es-toolkit/compat';
 
+type Lookup = { found: false } | { found: true; value: unknown };
+
+const MISSING: Lookup = { found: false };
+
+/**
+ * Read `holder[key]` for printing. A getter that throws, or a value that is a
+ * function (a method such as `save` would print its source), counts as not
+ * found — the placeholder stays in the output.
+ */
+const __read = (holder: Record<string, unknown>, key: string): Lookup => {
+	let value: unknown;
+	try {
+		value = holder[key];
+	} catch {
+		return MISSING;
+	}
+	return typeof value === 'function' ? MISSING : { found: true, value };
+};
+
 /**
  * Look `key` (a lodash path: `a.b`, `a[0]`) up in `params`. Own and inherited
  * properties count — so a getter such as `URL#host` works — but never one
  * that comes from `Object.prototype` (`constructor`, `toString`, `__proto__`…),
- * which would print the source of `Object`.
+ * which would print the source of `Object`. See `__read` for what else is
+ * left as a placeholder.
  */
-const __lookup = (
-	params: unknown,
-	key: string,
-): { found: false } | { found: true; value: unknown } => {
+const __lookup = (params: unknown, key: string): Lookup => {
 	let current: unknown = params;
 	for (const segment of lodash.toPath(key)) {
-		if (current === null || current === undefined) return { found: false };
+		if (current === null || current === undefined) return MISSING;
 		const holder = Object(current) as Record<string, unknown>;
 		if (!Object.hasOwn(holder, segment)) {
 			if (segment in Object.prototype || !(segment in holder)) {
-				return { found: false };
+				return MISSING;
 			}
 		}
-		current = holder[segment];
+		try {
+			current = holder[segment];
+		} catch {
+			return MISSING;
+		}
 	}
-	return { found: true, value: current };
+	return typeof current === 'function'
+		? MISSING
+		: { found: true, value: current };
 };
 
 export const fmt = (template: string, ...args: any[]): string => {
@@ -49,8 +72,8 @@ export const fmt = (template: string, ...args: any[]): string => {
 			const lowerKey = key.toLowerCase();
 			for (const paramKey of Object.keys(params)) {
 				if (paramKey.toLowerCase() === lowerKey) {
-					const caseInsensitiveValue = lodash.get(params, paramKey);
-					return String(caseInsensitiveValue);
+					const read = __read(params, paramKey);
+					return read.found ? String(read.value) : match;
 				}
 			}
 		}

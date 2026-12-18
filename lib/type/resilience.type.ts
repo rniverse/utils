@@ -62,9 +62,10 @@ export type BreakerOptions = {
 	cooldown?: number;
 	/**
 	 * ms a half-open trial may run before the next caller treats it as stuck
-	 * (counts it as failed and reopens). Default: `cooldown`; with `cooldown: 0`
-	 * a trial never expires this way — otherwise any call arriving while a
-	 * healthy trial is in flight would declare it stuck.
+	 * (counts it as failed and reopens). Must be > 0. Default: `cooldown`, or
+	 * 30_000 when `cooldown` is 0 (a trial can't expire the moment it starts,
+	 * and one hung trial can't refuse every later call forever). Pass
+	 * `Infinity` for a trial that never expires.
 	 */
 	trialTimeout?: number;
 	/** Does this outcome count as a dependency failure? Default: every error. */

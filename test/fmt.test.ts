@@ -36,3 +36,31 @@ describe('fmt', () => {
 		expect(fmt('{constructor}', { constructor: 'mine' })).toBe('mine');
 	});
 });
+
+describe('fmt: methods and throwing getters (review round 2)', () => {
+	class Svc {
+		name = 'svc';
+		save() {
+			return 'db.write(secret)';
+		}
+		get boom(): string {
+			throw new Error('getter threw');
+		}
+	}
+
+	test('a method is not printed; its placeholder stays', () => {
+		expect(fmt('{name}:{save}', new Svc())).toBe('svc:{save}');
+		expect(fmt('{cb}', { cb: () => 1 })).toBe('{cb}');
+		expect(fmt('{CB}', { cb: () => 1 })).toBe('{CB}');
+	});
+
+	test('a getter that throws leaves the placeholder instead of throwing', () => {
+		expect(fmt('{boom}-{name}', new Svc())).toBe('{boom}-svc');
+		const bag = {
+			get Boom(): string {
+				throw new Error('no');
+			},
+		};
+		expect(fmt('{boom}', bag)).toBe('{boom}');
+	});
+});

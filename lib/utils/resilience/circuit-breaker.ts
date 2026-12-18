@@ -9,6 +9,13 @@ import type {
 import { CircuitOpenError, nonNegative, settle } from './errors';
 
 /**
+ * Default `trialTimeout` when `cooldown` is 0: a trial still running after
+ * this long is stuck. Never forever by default — one hung trial would refuse
+ * every later call.
+ */
+const TRIAL_TIMEOUT = 30_000;
+
+/**
  * Fails fast once a dependency keeps failing. Closed: calls go through,
  * consecutive counted failures are tallied. Open: calls are refused with
  * `CircuitOpenError` without touching the dependency. After `cooldown`,
@@ -47,12 +54,14 @@ export class CircuitBreaker {
 			options.cooldown ?? 30_000,
 			'CircuitBreaker: cooldown',
 		);
-		const trialTimeout = nonNegative(
-			options.trialTimeout ?? this.cooldown,
-			'CircuitBreaker: trialTimeout',
-		);
-		this.trialTimeout =
-			trialTimeout === 0 ? Number.POSITIVE_INFINITY : trialTimeout;
+		const trialTimeout =
+			options.trialTimeout ?? (this.cooldown || TRIAL_TIMEOUT);
+		if (Number.isNaN(trialTimeout) || trialTimeout <= 0) {
+			throw new RangeError(
+				`CircuitBreaker: trialTimeout must be > 0 (Infinity: never), got ${trialTimeout}`,
+			);
+		}
+		this.trialTimeout = trialTimeout;
 		this.trips = options.trips ?? ((result) => !result.ok);
 		this.on = options.on ?? {};
 	}
