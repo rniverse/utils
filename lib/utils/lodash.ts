@@ -1,6 +1,7 @@
 import type { TemplateConfig, TObject } from '@type';
 import * as eskit from 'es-toolkit';
 import * as lodash from 'es-toolkit/compat';
+import { isWalkable } from './sanitize';
 
 const isNil = lodash.isNil;
 export const cleanup = (
@@ -8,20 +9,27 @@ export const cleanup = (
 	clear: (value: any) => boolean = isNil,
 ): any => {
 	// Returns a new structure with `clear`ed values removed at every depth;
-	// the input is not changed. Only plain objects and arrays are walked — a
-	// Date, Buffer or class instance is a value and is kept as is.
+	// the input is not changed. Plain objects, class instances and arrays are
+	// walked (an instance comes back as a plain object of its own enumerable
+	// properties); built-in values — a Date, Buffer, Map, URL, Error… — are
+	// kept as is. Same rule as `sanitize` / `mask`: see `isWalkable`.
 	if (isNil(obj)) return obj;
 	if (Array.isArray(obj)) {
 		return obj.map((item) => cleanup(item, clear));
 	}
-	if (lodash.isPlainObject(obj)) {
-		return Object.keys(obj).reduce((acc, key) => {
-			if (clear(obj[key])) {
-				return acc;
-			}
-			acc[key] = cleanup(obj[key], clear);
-			return acc;
-		}, {} as any);
+	if (isWalkable(obj)) {
+		const out: Record<string, unknown> = {};
+		for (const key of Object.keys(obj)) {
+			if (clear(obj[key])) continue;
+			// defineProperty, so a `__proto__` key stays a key.
+			Object.defineProperty(out, key, {
+				value: cleanup(obj[key], clear),
+				enumerable: true,
+				writable: true,
+				configurable: true,
+			});
+		}
+		return out;
 	}
 	return obj;
 };

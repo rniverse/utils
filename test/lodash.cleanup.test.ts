@@ -297,3 +297,23 @@ describe('cleanup keeps non-plain values (review fix)', () => {
 		expect(_.cleanup({ at, x: null }).at).toBe(at);
 	});
 });
+
+describe('cleanup walks class instances (review/hardening)', () => {
+	test('nulls inside a class instance are removed', () => {
+		class User {
+			constructor(
+				public name: string,
+				public gone: string | null,
+			) {}
+		}
+		expect(_.cleanup({ u: new User('a', null) })).toEqual({ u: { name: 'a' } });
+	});
+
+	test('a Buffer and a Map are still kept as is', () => {
+		const buf = Buffer.from('x');
+		const map = new Map();
+		const out = _.cleanup({ buf, map });
+		expect(out.buf).toBe(buf);
+		expect(out.map).toBe(map);
+	});
+});

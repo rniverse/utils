@@ -126,3 +126,62 @@ describe('review fixes', () => {
 		expect(out.nested['X-Api-Key']).toBe('***');
 	});
 });
+
+describe('review/hardening fixes', () => {
+	class User {
+		constructor(
+			public email: string,
+			public password: string,
+		) {}
+	}
+
+	test('class instances are walked, not passed through with secrets', () => {
+		expect(mask(new User('a@b', 'hunter2'))).toEqual({
+			email: 'a@b',
+			password: '***',
+		} as User);
+		expect(
+			sanitize({ user: new User('a@b', 'hunter2') }, undefined, {
+				deep: true,
+			}),
+		).toEqual({ user: { email: 'a@b' } as User });
+		const derived = Object.create({ kind: 'ctx' });
+		derived.token = 'tok';
+		expect(mask(derived)).toEqual({ token: '***' });
+	});
+
+	test('built-in values are still kept as is', () => {
+		const url = new URL('https://x.example/?token=t');
+		const map = new Map([['password', 'p']]);
+		const error = new Error('boom');
+		const out = mask({ url, map, error }, undefined, undefined, {
+			deep: true,
+		});
+		expect(out.url).toBe(url);
+		expect(out.map).toBe(map);
+		expect(out.error).toBe(error);
+	});
+
+	test('an own __proto__ key never becomes the prototype', () => {
+		const parsed = JSON.parse('{"__proto__":{"password":"leak"},"name":"x"}');
+		for (const out of [sanitize(parsed), mask(parsed)]) {
+			expect((out as { password?: string }).password).toBeUndefined();
+			expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
+			expect(Object.keys(out)).toContain('__proto__');
+		}
+	});
+
+	test('a cycle is marked instead of overflowing the stack', () => {
+		const loop: Record<string, unknown> = { a: 1, password: 'p' };
+		loop.self = loop;
+		expect(mask(loop, undefined, undefined, { deep: true })).toEqual({
+			a: 1,
+			password: '***',
+			self: '[Circular]',
+		});
+		expect(sanitize(loop, undefined, { deep: true })).toEqual({
+			a: 1,
+			self: '[Circular]',
+		});
+	});
+});

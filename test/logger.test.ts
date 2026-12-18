@@ -196,3 +196,127 @@ describe('createLogger options', () => {
 		expect(() => JSON.parse(text)).toThrow();
 	});
 });
+
+describe('logger redaction (review/hardening)', () => {
+	const sink = () => {
+		const lines: string[] = [];
+		const destination = new Writable({
+			write(chunk, _encoding, callback) {
+				lines.push(String(chunk));
+				callback();
+			},
+		});
+		return { lines, destination };
+	};
+	const json = (lines: string[]) => lines.map((line) => JSON.parse(line));
+
+	test('secret names match in any case, at any depth, like mask()', () => {
+		const { lines, destination } = sink();
+		const logger = createLogger({ level: 'info', pretty: false, destination });
+		logger.info(
+			{
+				headers: { 'X-Api-Key': 'k1', 'Set-Cookie': 's1', 'X-API-KEY': 'k2' },
+				env: { API_KEY: 'k3', CLIENT_SECRET: 'k4' },
+				oauth: {
+					access_token: 'at',
+					refresh_token: 'rt',
+					id_token: 'it',
+					client_secret: 'cs',
+				},
+				a: { b: { c: { password: 'deep3', keep: 1 } } },
+				list: [{ password: 'inarr' }],
+			},
+			'm',
+		);
+		const [line] = json(lines);
+		expect(line.headers).toEqual({
+			'X-Api-Key': '***',
+			'Set-Cookie': '***',
+			'X-API-KEY': '***',
+		});
+		expect(line.env).toEqual({ API_KEY: '***', CLIENT_SECRET: '***' });
+		expect(Object.values(line.oauth)).toEqual(['***', '***', '***', '***']);
+		expect(line.a.b.c).toEqual({ password: '***', keep: 1 });
+		expect(line.list).toEqual([{ password: '***' }]);
+	});
+
+	test('child bindings and class instances are still covered by redact paths', () => {
+		const { lines, destination } = sink();
+		class Req {
+			headers = { 'X-API-KEY': 'k', host: 'h' };
+		}
+		const logger = createLogger({ level: 'info', pretty: false, destination });
+		logger.child({ Authorization: 'Bearer x' }).info({ req: new Req() }, 'm');
+		const [line] = json(lines);
+		expect(line.Authorization).toBe('***');
+		expect(line.req.headers).toEqual({ 'X-API-KEY': '***', host: 'h' });
+	});
+
+	test('the logged object is not mutated', () => {
+		const { destination } = sink();
+		const logger = createLogger({ level: 'info', pretty: false, destination });
+		const input = { nested: { password: 'p' } };
+		logger.info(input, 'm');
+		expect(input.nested.password).toBe('p');
+	});
+
+	test('a secret name pino cannot parse is masked instead of crashing', () => {
+		const { lines, destination } = sink();
+		const warn = console.warn;
+		console.warn = () => {};
+		try {
+			const logger = createLogger({
+				level: 'info',
+				pretty: false,
+				redact: ['a"b', 'x[0]', 'password'],
+				destination,
+			});
+			logger.info({ 'a"b': 1, 'x[0]': 2, password: 'p', ok: 3 }, 'm');
+			const [line] = json(lines);
+			expect(line).toMatchObject({
+				'a"b': '***',
+				'x[0]': '***',
+				password: '***',
+				ok: 3,
+			});
+		} finally {
+			console.warn = warn;
+		}
+	});
+
+	test('an Error is still serialised by pino', () => {
+		const { lines, destination } = sink();
+		const logger = createLogger({ level: 'info', pretty: false, destination });
+		logger.error({ err: new Error('boom'), password: 'p' }, 'failed');
+		const [line] = json(lines);
+		expect(line.err.message).toBe('boom');
+		expect(line.password).toBe('***');
+	});
+
+	test('a terminal does not switch production logs to pretty', () => {
+		const saved = {
+			NODE_ENV: process.env.NODE_ENV,
+			LOG_PRETTY: process.env.LOG_PRETTY,
+			isTTY: process.stdout.isTTY,
+		};
+		process.env.NODE_ENV = 'production';
+		delete process.env.LOG_PRETTY;
+		Object.defineProperty(process.stdout, 'isTTY', {
+			value: true,
+			configurable: true,
+		});
+		try {
+			const { lines, destination } = sink();
+			createLogger({ level: 'info', destination }).info('hello');
+			expect(() => JSON.parse(lines[0] ?? '')).not.toThrow();
+		} finally {
+			process.env.NODE_ENV = saved.NODE_ENV;
+			if (saved.LOG_PRETTY === undefined) delete process.env.LOG_PRETTY;
+			else process.env.LOG_PRETTY = saved.LOG_PRETTY;
+			Object.defineProperty(process.stdout, 'isTTY', {
+				value: saved.isTTY,
+				configurable: true,
+			});
+		}
+	});
+});
