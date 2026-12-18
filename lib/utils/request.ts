@@ -72,12 +72,32 @@ export const trace$ = {
 
 // ── Client ────────────────────────────────────────────────────────────
 
+/**
+ * `url` without credentials, query or fragment — what an error message may
+ * show. `?api_key=…` and `user:pass@` would otherwise end up in every log line
+ * that prints the error.
+ */
+function __displayUrl(url: string): string {
+	try {
+		const parsed = new URL(url);
+		parsed.username = '';
+		parsed.password = '';
+		parsed.search = '';
+		parsed.hash = '';
+		return parsed.href;
+	} catch {
+		return url.split(/[?#]/)[0] ?? '';
+	}
+}
+
 export class HttpError extends Error {
 	readonly status: number;
 	readonly body: unknown;
 
 	constructor(response: Response, body: unknown) {
-		super(`${response.status} ${response.statusText} — ${response.url}`);
+		super(
+			`${response.status} ${response.statusText} — ${__displayUrl(response.url)}`,
+		);
 		this.name = 'HttpError';
 		this.status = response.status;
 		this.body = body;
@@ -92,15 +112,27 @@ type Query = Record<string, string | number | boolean | null | undefined>;
 type RawBody = NonNullable<RequestInit['body']>;
 
 export type ClientConfig = {
+	/**
+	 * Where relative paths resolve: `baseURL` `http://svc/api/v1` + `/users` is
+	 * `http://svc/api/v1/users`. A query on it (`?key=abc`) is kept on every
+	 * request. A path can't climb out of it (`../admin` throws); pass an
+	 * absolute `http(s)://` URL to call somewhere else.
+	 */
 	baseURL?: string;
 	/** Sent on every request; a per-call header of the same name overrides it. */
 	headers?: HeaderMap;
-	/** Abort an attempt after this many ms. Default 30s; 0 waits forever. */
+	/**
+	 * Abort an attempt after this many ms — the whole exchange, response body
+	 * included, for `get`/`post`/…; up to the response headers for `send()`.
+	 * Default 30s; 0 waits forever. With the default 2 retries, a GET to a
+	 * service that never answers gives up after ~3 × 30s plus backoff.
+	 */
 	timeout?: number;
 	/**
 	 * Extra attempts for an idempotent call (GET/HEAD/PUT/DELETE/OPTIONS) that
 	 * hits a network error or a 5xx. Default 2. Other methods never retry unless
-	 * a per-call `retries` opts in.
+	 * a per-call `retries` opts in. A `ReadableStream` body can be sent only
+	 * once, so a call with one never retries.
 	 */
 	retries?: number;
 	/**
@@ -115,7 +147,12 @@ export type ClientConfig = {
 	 * and non-idempotent methods still don't retry unless `retries` is set.
 	 */
 	retryable?: RetryOptions<Response>['retryable'];
-	/** Attach the trace headers to outbound requests. Default true. */
+	/**
+	 * Attach the trace headers (`x-request-id`, `x-user-id`). Default: only to
+	 * the `baseURL`'s origin — an absolute URL to anywhere else (a third-party
+	 * API) doesn't get them. `true` sends them to every origin, `false` to
+	 * none.
+	 */
 	propagate?: boolean;
 	/**
 	 * Path (relative to `baseURL`) or absolute URL `health()` calls. Default
@@ -139,33 +176,51 @@ export type RequestConfig = {
 
 const IDEMPOTENT = new Set(['GET', 'HEAD', 'PUT', 'DELETE', 'OPTIONS']);
 
-/** An absolute URL carries its own scheme (`https:`, `http:`, …). */
-const ABSOLUTE_URL = /^[a-z][a-z\d+.-]*:/i;
+/**
+ * An absolute URL for this client: `http://` or `https://`. Anything else —
+ * `items:batchGet`, `//host/x` — is a path under `baseURL`.
+ */
+const ABSOLUTE_URL = /^https?:\/\//i;
 
 /**
- * Resolve `path` under `base`, keeping the base's own path: base
- * `http://svc/api/v1` + `/users` is `http://svc/api/v1/users`. Plain
- * `new URL(path, base)` would drop `/api/v1` for a leading slash, and the last
- * segment for a relative path. An absolute `path` is used as is.
+ * Resolve `path` under `base`, keeping the base's own path and query: base
+ * `http://svc/api/v1?key=k` + `/users` is `http://svc/api/v1/users?key=k`.
+ * Plain `new URL(path, base)` would drop `/api/v1` for a leading slash, the
+ * last segment for a relative path, and read `items:batchGet` as a URL with
+ * the scheme `items:`. A path that resolves outside the base (`../admin`,
+ * `%2e%2e/`) throws. An absolute `http(s)://` path is used as is.
  */
 function __url(
 	path: string,
 	base: string | undefined,
 	query: Query | undefined,
-): string {
-	const url =
-		!base || ABSOLUTE_URL.test(path)
-			? new URL(path)
-			: new URL(
-					path.replace(/^\/+/, ''),
-					base.endsWith('/') ? base : `${base}/`,
-				);
+): URL {
+	let url: URL;
+	if (!base || ABSOLUTE_URL.test(path)) {
+		url = new URL(path);
+	} else {
+		const root = new URL(base);
+		const dir = new URL(root.href);
+		dir.search = '';
+		dir.hash = '';
+		if (!dir.pathname.endsWith('/')) dir.pathname = `${dir.pathname}/`;
+		// `./` so a `:` in the first segment is never read as a scheme.
+		url = new URL(`./${path.replace(/^[/\\]+/, '')}`, dir);
+		if (url.origin !== dir.origin || !url.pathname.startsWith(dir.pathname)) {
+			throw new TypeError(
+				`http: path ${JSON.stringify(path)} resolves outside baseURL ${__displayUrl(base)}`,
+			);
+		}
+		for (const [key, value] of root.searchParams) {
+			if (!url.searchParams.has(key)) url.searchParams.append(key, value);
+		}
+	}
 	for (const [key, value] of Object.entries(query ?? {})) {
 		if (value !== null && value !== undefined) {
 			url.searchParams.set(key, String(value));
 		}
 	}
-	return url.toString();
+	return url;
 }
 
 /** Fold header layers into one map; later layers win, every name lower-cased. */
@@ -218,10 +273,133 @@ async function __parse(response: Response): Promise<unknown> {
 	}
 }
 
+/** Statuses whose Response may not carry a body. */
+const NULL_BODY = new Set([101, 103, 204, 205, 304]);
+
+/**
+ * Read the whole body now — inside the attempt, so the attempt's timeout and
+ * the caller's signal cover it — and hand back an unread in-memory copy. A
+ * server that sends headers and then trickles (or stalls) the body used to
+ * hang the call past its timeout.
+ */
+async function __buffer(response: Response): Promise<Response> {
+	const bytes = await response.arrayBuffer();
+	const empty = NULL_BODY.has(response.status) || bytes.byteLength === 0;
+	const copy = new Response(empty ? null : bytes, {
+		status: response.status,
+		statusText: response.statusText,
+		headers: response.headers,
+	});
+	Object.defineProperty(copy, 'url', { value: response.url });
+	Object.defineProperty(copy, 'redirected', { value: response.redirected });
+	return copy;
+}
+
+/**
+ * Let go of a response that is being thrown away, so its connection is freed.
+ * Nothing to do when its body was read or is being read — a `retryable` may
+ * have done that — and a failed cancel is not worth an error.
+ */
+async function __discard(response: Response): Promise<void> {
+	const { body } = response;
+	if (!body || response.bodyUsed || body.locked) return;
+	await body.cancel().catch(() => {});
+}
+
 /** Retry on a network error / timeout, or a 5xx response. */
 function __transient(result: Outcome<Response>): boolean {
 	if (!result.ok) return true;
 	return result.data.status >= 500;
+}
+
+const REDIRECT = new Set([301, 302, 303, 307, 308]);
+const MAX_REDIRECTS = 20;
+
+/**
+ * Headers that may follow a redirect to another origin. Everything else —
+ * `authorization`, `cookie`, `x-api-key`, the trace headers, any custom
+ * header — is dropped, so a 302 from a service can't hand its caller's
+ * credentials to whatever host it names. (fetch's own redirect handling drops
+ * only `authorization`.)
+ */
+const CROSS_ORIGIN_HEADERS = new Set([
+	'accept',
+	'accept-encoding',
+	'accept-language',
+	'content-language',
+	'content-type',
+	'user-agent',
+]);
+
+type Exchange = {
+	method: string;
+	headers: HeaderMap;
+	body: RawBody | undefined;
+};
+
+/**
+ * fetch with redirects followed by hand (`redirect: 'manual'`): on a hop to
+ * another origin only `CROSS_ORIGIN_HEADERS` are kept, and they stay dropped
+ * for the rest of the chain. 303 (and 301/302 after a POST) become a GET
+ * without a body, as fetch does. A redirect that would have to resend a
+ * `ReadableStream` body, or that leaves http(s), is returned as is.
+ */
+async function __fetch(
+	impl: typeof fetch,
+	url: URL,
+	exchange: Exchange,
+	signal: AbortSignal,
+): Promise<Response> {
+	let current = url;
+	let { method, headers, body } = exchange;
+	for (let hop = 0; ; hop++) {
+		const response = await impl(current.href, {
+			method,
+			headers,
+			body,
+			signal,
+			redirect: 'manual',
+		});
+		const location = response.headers.get('location');
+		if (!REDIRECT.has(response.status) || location === null) {
+			if (hop > 0) {
+				Object.defineProperty(response, 'redirected', { value: true });
+			}
+			return response;
+		}
+		const next = new URL(location, current);
+		if (next.protocol !== 'http:' && next.protocol !== 'https:') {
+			return response;
+		}
+		const toGet =
+			(response.status === 303 && method !== 'HEAD') ||
+			((response.status === 301 || response.status === 302) &&
+				method === 'POST');
+		if (!toGet && body instanceof ReadableStream) return response;
+		if (hop >= MAX_REDIRECTS) {
+			await __discard(response);
+			throw new TypeError(`http: more than ${MAX_REDIRECTS} redirects`);
+		}
+		if (toGet) {
+			method = 'GET';
+			body = undefined;
+			const {
+				'content-type': _type,
+				'content-length': _length,
+				...rest
+			} = headers;
+			headers = rest;
+		}
+		if (next.origin !== current.origin) {
+			headers = Object.fromEntries(
+				Object.entries(headers).filter(([key]) =>
+					CROSS_ORIGIN_HEADERS.has(key),
+				),
+			);
+		}
+		await __discard(response);
+		current = next;
+	}
 }
 
 /** Default wait between retries: 200ms, 400ms, 800ms, … capped at 2s. */
@@ -236,21 +414,37 @@ const TIMEOUT = 30_000;
 /** Default `health()` path. */
 const HEALTH = '/health';
 
+/**
+ * Default `health()` timeout (or the client's, if shorter). A probe has to
+ * answer fast — a health check that can take 90s is a hung health check.
+ */
+const HEALTH_TIMEOUT = 5_000;
+
 export type HttpClient = ReturnType<typeof http>;
 
 export function http(config: ClientConfig = {}) {
-	const propagate = config.propagate ?? true;
+	/** Whether the trace headers go to `url`. See `ClientConfig.propagate`. */
+	const __propagates = (url: URL): boolean => {
+		if (config.propagate !== undefined) return config.propagate;
+		if (!config.baseURL) return false;
+		return url.origin === new URL(config.baseURL).origin;
+	};
 
-	/** One request, with retry. Returns the raw Response, even for a 4xx/5xx. */
-	async function send(
+	/**
+	 * One exchange, with retry. `read` buffers the body inside each attempt
+	 * (the `get`/`post`/… path); otherwise the Response is handed over with an
+	 * unread body, which the caller's `signal` can still abort.
+	 */
+	async function exchange(
 		method: string,
 		path: string,
-		options: RequestConfig = {},
+		options: RequestConfig,
+		read: boolean,
 	): Promise<Response> {
 		const url = __url(path, config.baseURL, options.query);
 		const headers = __merge(config.headers, options.headers);
 
-		if (propagate) {
+		if (__propagates(url)) {
 			for (const [key, value] of Object.entries(trace$.headers())) {
 				if (key in headers) continue; // an explicit header wins
 				headers[key] = value;
@@ -263,55 +457,98 @@ export function http(config: ClientConfig = {}) {
 			headers['content-type'] = encoded.type;
 		}
 
-		const call = (signal: AbortSignal): Promise<Response> =>
-			(config.fetch ?? fetch)(url, {
-				method,
-				headers,
-				body: encoded.body,
-				signal,
-			});
+		const impl = config.fetch ?? fetch;
+		const caller = options.signal;
+		const attempt = async (signal: AbortSignal): Promise<Response> => {
+			// The caller's signal goes to fetch as well, so it can still abort a
+			// body read after this attempt (and its own signal) is done with.
+			const linked = caller ? AbortSignal.any([signal, caller]) : signal;
+			const response = await __fetch(
+				impl,
+				url,
+				{ method, headers, body: encoded.body },
+				linked,
+			);
+			return read ? __buffer(response) : response;
+		};
 		const limit = options.timeout ?? config.timeout ?? TIMEOUT;
 
-		const retries =
-			options.retries ?? (IDEMPOTENT.has(method) ? (config.retries ?? 2) : 0);
+		// A stream is consumed by the first attempt; a retry would fail with
+		// "body disturbed" and hide the real status.
+		const oneShot = encoded.body instanceof ReadableStream;
+		const retries = oneShot
+			? 0
+			: (options.retries ??
+				(IDEMPOTENT.has(method) ? (config.retries ?? 2) : 0));
 
 		// Each attempt gets its own timeout; a caller abort stops everything and
 		// is never retried.
 		const retryable = options.retryable ?? config.retryable ?? __transient;
 
-		return retry(({ signal }) => timeout(call, limit, { signal }), {
+		return retry(({ signal }) => timeout(attempt, limit, { signal }), {
 			attempts: Math.max(0, retries) + 1,
 			backoff: { ...BACKOFF, ...config.backoff, ...options.backoff },
-			// A response that is about to be thrown away for a retry still holds
-			// its connection until its body is read; release it first.
 			retryable: async (result, context) => {
-				const again = await retryable(result, context);
-				if (again && result.ok) await result.data.body?.cancel();
+				// A buffered response is parsed afterwards: the predicate reads a
+				// copy, so reading the body there doesn't break that.
+				const seen: Outcome<Response> =
+					read && result.ok
+						? { ok: true, data: result.data.clone() as Response }
+						: result;
+				const again = await retryable(seen, context);
+				// A response thrown away for a retry still holds its connection
+				// until its body is read; release it first.
+				if (again && result.ok) await __discard(result.data);
 				return again;
 			},
-			signal: options.signal,
+			signal: caller,
 		});
 	}
 
-	/** A request whose body is parsed; throws `HttpError` on a non-2xx. */
+	/**
+	 * One request, with retry. Returns the raw Response, even for a 4xx/5xx.
+	 * The timeout covers the exchange up to the response headers; reading the
+	 * body is yours, and your `signal` still aborts it.
+	 */
+	function send(
+		method: string,
+		path: string,
+		options: RequestConfig = {},
+	): Promise<Response> {
+		return exchange(method, path, options, false);
+	}
+
+	/**
+	 * A request whose body is parsed; throws `HttpError` on a non-2xx. The
+	 * timeout and the caller's signal cover the body too.
+	 */
 	async function request<T>(
 		method: string,
 		path: string,
-		options?: RequestConfig,
+		options: RequestConfig = {},
 	): Promise<T> {
-		const response = await send(method, path, options);
+		const response = await exchange(method, path, options, true);
 		const body = await __parse(response);
 		if (!response.ok) throw new HttpError(response, body);
 		return body as T;
 	}
 
 	/**
-	 * GET the configured health endpoint with the client's timeout and
-	 * retries. Any 2xx is healthy; the parsed body is the `data`. Never throws.
+	 * GET the configured health endpoint. Any 2xx is healthy; the parsed body
+	 * is the `data`. Never throws. One attempt (`retries: 0`) with a 5s
+	 * timeout — or the client's, if shorter — unless `options` say otherwise:
+	 * a probe must answer fast, not inherit three 30s attempts.
 	 */
 	async function health(options?: RequestConfig): Promise<Result<unknown>> {
+		const limit = config.timeout
+			? Math.min(config.timeout, HEALTH_TIMEOUT)
+			: HEALTH_TIMEOUT;
 		try {
-			const data = await request('GET', config.health ?? HEALTH, options);
+			const data = await request('GET', config.health ?? HEALTH, {
+				retries: 0,
+				timeout: limit,
+				...options,
+			});
 			return { ok: true, data };
 		} catch (error) {
 			return { ok: false, error };
