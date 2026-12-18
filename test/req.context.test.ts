@@ -173,3 +173,15 @@ describe('runWithContext (review fix)', () => {
 		expect(typeof id).toBe('string');
 	});
 });
+
+describe('bindFetch() with an undefined requestId seed (review/hardening)', () => {
+	test('a seed returning requestId: undefined still gets a generated id', async () => {
+		const wrapped = cxt$req.bindFetch(
+			async () => cxt$req.requestId(),
+			() => ({ requestId: undefined }),
+		);
+		const id = await wrapped();
+		expect(typeof id).toBe('string');
+		expect(id?.length).toBeGreaterThan(0);
+	});
+});

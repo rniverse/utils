@@ -30,6 +30,8 @@ export class CircuitBreaker {
 	private probe: BreakerTrial | null = null;
 	private readonly threshold: number;
 	private readonly cooldown: number;
+	/** ms before a running trial counts as stuck; Infinity = never. */
+	private readonly trialTimeout: number;
 	private readonly trips: NonNullable<BreakerOptions['trips']>;
 	private readonly on: NonNullable<BreakerOptions['on']>;
 
@@ -45,6 +47,12 @@ export class CircuitBreaker {
 			options.cooldown ?? 30_000,
 			'CircuitBreaker: cooldown',
 		);
+		const trialTimeout = nonNegative(
+			options.trialTimeout ?? this.cooldown,
+			'CircuitBreaker: trialTimeout',
+		);
+		this.trialTimeout =
+			trialTimeout === 0 ? Number.POSITIVE_INFINITY : trialTimeout;
 		this.trips = options.trips ?? ((result) => !result.ok);
 		this.on = options.on ?? {};
 	}
@@ -156,10 +164,11 @@ export class CircuitBreaker {
 		if (this.openUntil === null) return null;
 		const now = Date.now();
 
-		// A trial still running a full cooldown after it started is stuck (hung,
-		// non-abortable work): count it as failed and reopen, so it can't hold
-		// the slot forever. Its late outcome is ignored — the token won't match.
-		if (this.probe && now - this.probe.startedAt >= this.cooldown) {
+		// A trial still running `trialTimeout` (default: a full cooldown) after it
+		// started is stuck (hung, non-abortable work): count it as failed and
+		// reopen, so it can't hold the slot forever. Its late outcome is ignored
+		// — the token won't match.
+		if (this.probe && now - this.probe.startedAt >= this.trialTimeout) {
 			this.count++;
 			this.__open({ now, ms: this.cooldown });
 		}
@@ -218,7 +227,7 @@ export class CircuitBreaker {
 		const { now } = options;
 		if (this.openUntil === null) return 0;
 		if (this.probe) {
-			return Math.max(0, this.probe.startedAt + this.cooldown - now);
+			return Math.max(0, this.probe.startedAt + this.trialTimeout - now);
 		}
 		return Math.max(0, this.openUntil - now);
 	}

@@ -20,8 +20,13 @@ const RANDOM_SPACE = 2 ** 48;
 export function randomInt(min: number, max: number): number {
 	const lo = Math.ceil(min);
 	const hi = Math.floor(max);
-	if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
-		throw new RangeError('randomInt: min and max must be finite numbers');
+	// Past 2^53 a double can't hold every integer: `lo + n` rounds, and some
+	// values in the range can never come out while others come out twice as
+	// often.
+	if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi)) {
+		throw new RangeError(
+			'randomInt: min and max must be within Number.MIN_SAFE_INTEGER..Number.MAX_SAFE_INTEGER',
+		);
 	}
 	if (hi < lo) throw new RangeError('randomInt: max must be >= min');
 

@@ -4,6 +4,30 @@
 
 import * as lodash from 'es-toolkit/compat';
 
+/**
+ * Look `key` (a lodash path: `a.b`, `a[0]`) up in `params`. Own and inherited
+ * properties count — so a getter such as `URL#host` works — but never one
+ * that comes from `Object.prototype` (`constructor`, `toString`, `__proto__`…),
+ * which would print the source of `Object`.
+ */
+const __lookup = (
+	params: unknown,
+	key: string,
+): { found: false } | { found: true; value: unknown } => {
+	let current: unknown = params;
+	for (const segment of lodash.toPath(key)) {
+		if (current === null || current === undefined) return { found: false };
+		const holder = Object(current) as Record<string, unknown>;
+		if (!Object.hasOwn(holder, segment)) {
+			if (segment in Object.prototype || !(segment in holder)) {
+				return { found: false };
+			}
+		}
+		current = holder[segment];
+	}
+	return { found: true, value: current };
+};
+
 export const fmt = (template: string, ...args: any[]): string => {
 	let str = template;
 	if (!args.length) return str;
@@ -17,12 +41,9 @@ export const fmt = (template: string, ...args: any[]): string => {
 	// Find all placeholders in the template using regex (case-insensitive)
 	const placeholderRegex = /\{([^}]+)\}/gi;
 	str = str.replace(placeholderRegex, (match, key) => {
-		// Use lodash.get to support nested properties with dot notation
-		// Own keys only: `lodash.get` also walks the prototype, so `{constructor}`
-		// printed the source of `Object`.
-		if (lodash.has(params, key)) {
-			return String(lodash.get(params, key));
-		}
+		// Supports nested properties with dot notation, and getters.
+		const hit = __lookup(params, key);
+		if (hit.found) return String(hit.value);
 		// Try case-insensitive match if exact key not found
 		if (typeof params === 'object' && params !== null) {
 			const lowerKey = key.toLowerCase();

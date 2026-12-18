@@ -81,3 +81,18 @@ describe('randomInt wide ranges (review fix)', () => {
 		expect(() => randomInt(0, 2 ** 50)).toThrow(RangeError);
 	});
 });
+
+describe('randomInt unsafe integers (review/hardening)', () => {
+	test('bounds past Number.MAX_SAFE_INTEGER are refused', () => {
+		expect(() => randomInt(2 ** 53, 2 ** 53 + 2)).toThrow(RangeError);
+		expect(() => randomInt(-(2 ** 53) - 2, -(2 ** 53))).toThrow(RangeError);
+		expect(() => randomInt(0, Number.POSITIVE_INFINITY)).toThrow(RangeError);
+	});
+
+	test('the largest safe bounds still work', () => {
+		const top = Number.MAX_SAFE_INTEGER;
+		const n = randomInt(top - 2, top);
+		expect(n).toBeGreaterThanOrEqual(top - 2);
+		expect(n).toBeLessThanOrEqual(top);
+	});
+});

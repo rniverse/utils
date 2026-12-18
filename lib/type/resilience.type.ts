@@ -60,6 +60,13 @@ export type BreakerOptions = {
 	threshold?: number;
 	/** ms to stay open before one trial call is allowed. Default 30_000. */
 	cooldown?: number;
+	/**
+	 * ms a half-open trial may run before the next caller treats it as stuck
+	 * (counts it as failed and reopens). Default: `cooldown`; with `cooldown: 0`
+	 * a trial never expires this way — otherwise any call arriving while a
+	 * healthy trial is in flight would declare it stuck.
+	 */
+	trialTimeout?: number;
 	/** Does this outcome count as a dependency failure? Default: every error. */
 	trips?: (result: Outcome<unknown>) => boolean | Promise<boolean>;
 	on?: {
