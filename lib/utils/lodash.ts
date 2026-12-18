@@ -7,12 +7,14 @@ export const cleanup = (
 	obj: any,
 	clear: (value: any) => boolean = isNil,
 ): any => {
-	// Perform cleanup operations on the object nestedly in place
+	// Returns a new structure with `clear`ed values removed at every depth;
+	// the input is not changed. Only plain objects and arrays are walked — a
+	// Date, Buffer or class instance is a value and is kept as is.
 	if (isNil(obj)) return obj;
 	if (Array.isArray(obj)) {
 		return obj.map((item) => cleanup(item, clear));
 	}
-	if (typeof obj === 'object') {
+	if (lodash.isPlainObject(obj)) {
 		return Object.keys(obj).reduce((acc, key) => {
 			if (clear(obj[key])) {
 				return acc;

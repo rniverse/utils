@@ -32,8 +32,32 @@ const mlf = (keys: string[]) =>
 // Keep secrets out of the logs even when a whole request / user / config object
 // is passed: each prop is masked at the top level and up to two levels deep
 // (`headers.cookie` inside `req` included).
-const __paths = (props: string[]): string[] =>
-	props.flatMap((prop) => [prop, `*.${prop}`, `*.*.${prop}`]);
+const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+
+/** A redact path segment: bare for an identifier, bracket-quoted otherwise. */
+const __segment = (prop: string) =>
+	IDENTIFIER.test(prop) ? `.${prop}` : `[${JSON.stringify(prop)}]`;
+
+/**
+ * pino matches redact paths exactly, so each secret is listed as written,
+ * lower-cased and capitalised (`authorization` / `Authorization`), at the top
+ * level and two levels down. A name like `x-api-key` is bracket-quoted; as a
+ * bare segment pino refuses the whole path list.
+ */
+const __paths = (props: string[]): string[] => {
+	const names = new Set(
+		props.flatMap((prop) => [
+			prop,
+			prop.toLowerCase(),
+			prop.charAt(0).toUpperCase() + prop.slice(1),
+		]),
+	);
+	return [...names].flatMap((name) => {
+		const segment = __segment(name);
+		const top = segment.startsWith('.') ? segment.slice(1) : segment;
+		return [top, `*${segment}`, `*.*${segment}`];
+	});
+};
 
 const __stream = (destination: LoggerOptions['destination']) =>
 	pretty({

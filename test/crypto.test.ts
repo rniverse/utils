@@ -70,3 +70,14 @@ describe('randomInt', () => {
 		}
 	});
 });
+
+describe('randomInt wide ranges (review fix)', () => {
+	test('a range wider than 2^32 returns instead of looping forever', () => {
+		const n = randomInt(0, 2 ** 33);
+		expect(n).toBeGreaterThanOrEqual(0);
+		expect(n).toBeLessThanOrEqual(2 ** 33);
+	});
+	test('a range wider than 2^48 is refused', () => {
+		expect(() => randomInt(0, 2 ** 50)).toThrow(RangeError);
+	});
+});

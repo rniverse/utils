@@ -109,3 +109,20 @@ describe('secrets / MASK_PROPS', () => {
 		});
 	});
 });
+
+describe('review fixes', () => {
+	test('Dates and Buffers survive a deep walk; key match ignores case', () => {
+		const at = new Date(0);
+		const buf = Buffer.from('hi');
+		const out = mask(
+			{ at, buf, Authorization: 'x', nested: { 'X-Api-Key': 'k' } },
+			undefined,
+			undefined,
+			{ deep: true },
+		);
+		expect(out.at).toBe(at);
+		expect(out.buf).toBe(buf);
+		expect(out.Authorization).toBe('***');
+		expect(out.nested['X-Api-Key']).toBe('***');
+	});
+});

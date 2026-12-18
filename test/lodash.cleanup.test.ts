@@ -290,3 +290,10 @@ describe('lodash cleanup utility', () => {
 		});
 	});
 });
+
+describe('cleanup keeps non-plain values (review fix)', () => {
+	test('a Date is kept, not turned into {}', () => {
+		const at = new Date(0);
+		expect(_.cleanup({ at, x: null }).at).toBe(at);
+	});
+});

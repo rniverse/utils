@@ -164,3 +164,12 @@ describe('RequestContext', () => {
 		});
 	});
 });
+
+describe('runWithContext (review fix)', () => {
+	test('an explicit undefined requestId still gets a generated one', () => {
+		const id = runWithContext(() => cxt$req.requestId(), {
+			requestId: undefined,
+		});
+		expect(typeof id).toBe('string');
+	});
+});

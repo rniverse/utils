@@ -13,6 +13,12 @@ export const MASK_PROPS = [
 	'secret',
 	'authorization',
 	'cookie',
+	'set-cookie',
+	'apiKey',
+	'api_key',
+	'x-api-key',
+	'privateKey',
+	'clientSecret',
 ] as const;
 
 /** What masked values are replaced with. */

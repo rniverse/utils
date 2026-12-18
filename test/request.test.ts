@@ -417,3 +417,41 @@ describe('http — health', () => {
 		expect((await broken.health()).ok).toBe(false);
 	});
 });
+
+describe('review fixes', () => {
+	test('baseURL keeps its own path for leading-slash and relative paths', async () => {
+		const seen: string[] = [];
+		const fetch = (async (url: string) => {
+			seen.push(String(url));
+			return new Response('{}', {
+				headers: { 'content-type': 'application/json' },
+			});
+		}) as unknown as typeof globalThis.fetch;
+		const svc = http({ baseURL: 'http://b/api/v1', fetch, propagate: false });
+		await svc.get('/users');
+		await svc.get('users');
+		await svc.get('http://other/x');
+		expect(seen).toEqual([
+			'http://b/api/v1/users',
+			'http://b/api/v1/users',
+			'http://other/x',
+		]);
+	});
+
+	test('a non-JSON error body under a JSON content-type still throws HttpError', async () => {
+		const fetch = (async () =>
+			new Response('<html>bad gateway</html>', {
+				status: 502,
+				headers: { 'content-type': 'application/json' },
+			})) as unknown as typeof globalThis.fetch;
+		const svc = http({
+			baseURL: 'http://b',
+			fetch,
+			retries: 0,
+			propagate: false,
+		});
+		const error = (await svc.get('/x').catch((e: unknown) => e)) as HttpError;
+		expect(error).toBeInstanceOf(HttpError);
+		expect(error.body).toBe('<html>bad gateway</html>');
+	});
+});

@@ -95,7 +95,7 @@ export type ClientConfig = {
 	baseURL?: string;
 	/** Sent on every request; a per-call header of the same name overrides it. */
 	headers?: HeaderMap;
-	/** Abort an attempt after this many ms. */
+	/** Abort an attempt after this many ms. Default 30s; 0 waits forever. */
 	timeout?: number;
 	/**
 	 * Extra attempts for an idempotent call (GET/HEAD/PUT/DELETE/OPTIONS) that
@@ -139,12 +139,27 @@ export type RequestConfig = {
 
 const IDEMPOTENT = new Set(['GET', 'HEAD', 'PUT', 'DELETE', 'OPTIONS']);
 
+/** An absolute URL carries its own scheme (`https:`, `http:`, …). */
+const ABSOLUTE_URL = /^[a-z][a-z\d+.-]*:/i;
+
+/**
+ * Resolve `path` under `base`, keeping the base's own path: base
+ * `http://svc/api/v1` + `/users` is `http://svc/api/v1/users`. Plain
+ * `new URL(path, base)` would drop `/api/v1` for a leading slash, and the last
+ * segment for a relative path. An absolute `path` is used as is.
+ */
 function __url(
 	path: string,
 	base: string | undefined,
 	query: Query | undefined,
 ): string {
-	const url = base ? new URL(path, base) : new URL(path);
+	const url =
+		!base || ABSOLUTE_URL.test(path)
+			? new URL(path)
+			: new URL(
+					path.replace(/^\/+/, ''),
+					base.endsWith('/') ? base : `${base}/`,
+				);
 	for (const [key, value] of Object.entries(query ?? {})) {
 		if (value !== null && value !== undefined) {
 			url.searchParams.set(key, String(value));
@@ -183,13 +198,24 @@ function __encode(value: unknown): { body?: RawBody; type?: string } {
 	return { body: JSON.stringify(value), type: 'application/json' };
 }
 
-/** JSON when the response looks like JSON, otherwise text; empty -> undefined. */
+/**
+ * JSON when the response looks like JSON, otherwise text; empty -> undefined.
+ * An error response whose body isn't valid JSON (a proxy's HTML 502 page with
+ * a JSON content-type) comes back as text, so the caller still gets an
+ * `HttpError` and not a `SyntaxError`.
+ */
 async function __parse(response: Response): Promise<unknown> {
 	if (response.status === 204 || response.status === 205) return undefined;
 	const type = response.headers.get('content-type') ?? '';
 	const text = await response.text();
 	if (!text) return undefined;
-	return type.includes('json') ? JSON.parse(text) : text;
+	if (!type.includes('json')) return text;
+	try {
+		return JSON.parse(text);
+	} catch (error) {
+		if (response.ok) throw error;
+		return text;
+	}
 }
 
 /** Retry on a network error / timeout, or a 5xx response. */
@@ -200,6 +226,12 @@ function __transient(result: Outcome<Response>): boolean {
 
 /** Default wait between retries: 200ms, 400ms, 800ms, … capped at 2s. */
 const BACKOFF: Backoff = { strategy: 'exponential', min: 200, max: 2_000 };
+
+/**
+ * Default per-attempt timeout. A call to another service must never wait
+ * forever; pass `timeout: 0` to opt out on purpose (a long download).
+ */
+const TIMEOUT = 30_000;
 
 /** Default `health()` path. */
 const HEALTH = '/health';
@@ -238,17 +270,25 @@ export function http(config: ClientConfig = {}) {
 				body: encoded.body,
 				signal,
 			});
-		const limit = options.timeout ?? config.timeout ?? 0;
+		const limit = options.timeout ?? config.timeout ?? TIMEOUT;
 
 		const retries =
 			options.retries ?? (IDEMPOTENT.has(method) ? (config.retries ?? 2) : 0);
 
 		// Each attempt gets its own timeout; a caller abort stops everything and
 		// is never retried.
+		const retryable = options.retryable ?? config.retryable ?? __transient;
+
 		return retry(({ signal }) => timeout(call, limit, { signal }), {
 			attempts: Math.max(0, retries) + 1,
 			backoff: { ...BACKOFF, ...config.backoff, ...options.backoff },
-			retryable: options.retryable ?? config.retryable ?? __transient,
+			// A response that is about to be thrown away for a retry still holds
+			// its connection until its body is read; release it first.
+			retryable: async (result, context) => {
+				const again = await retryable(result, context);
+				if (again && result.ok) await result.data.body?.cancel();
+				return again;
+			},
 			signal: options.signal,
 		});
 	}

@@ -18,8 +18,19 @@ export function secrets(): string[] {
 		.filter(Boolean);
 }
 
-const isPlainObject = (v: unknown): v is Record<string, unknown> =>
-	typeof v === 'object' && v !== null && !Array.isArray(v);
+/**
+ * Only plain objects are walked. A Date, Buffer, Map, class instance… is a
+ * value, kept as is: walking one with `Object.entries` turned a Date into `{}`
+ * and a Buffer into an index-keyed object.
+ */
+const isPlainObject = (v: unknown): v is Record<string, unknown> => {
+	if (typeof v !== 'object' || v === null) return false;
+	const proto = Object.getPrototypeOf(v);
+	return proto === Object.prototype || proto === null;
+};
+
+/** Secret names match case-insensitively: `Authorization` is `authorization`. */
+const keySet = (keys: string[]) => new Set(keys.map((k) => k.toLowerCase()));
 
 /**
  * Drop the given keys from an object. Shallow by default; pass `{ deep: true }`
@@ -32,14 +43,14 @@ export function sanitize<T extends object>(
 	keys: string[] = secrets(),
 	options: { deep?: boolean } = {},
 ): Partial<T> {
-	const drop = new Set(keys);
+	const drop = keySet(keys);
 
 	const walk = (value: unknown): unknown => {
 		if (Array.isArray(value)) return value.map(walk);
 		if (!isPlainObject(value)) return value;
 		const out: Record<string, unknown> = {};
 		for (const [k, v] of Object.entries(value)) {
-			if (drop.has(k)) continue;
+			if (drop.has(k.toLowerCase())) continue;
 			out[k] = options.deep ? walk(v) : v;
 		}
 		return out;
@@ -60,14 +71,14 @@ export function mask<T>(
 	maskWith = MASK_CENSOR,
 	options: { deep?: boolean } = {},
 ): T {
-	const hide = new Set(keys);
+	const hide = keySet(keys);
 
 	const walk = (value: unknown): unknown => {
 		if (Array.isArray(value)) return value.map(walk);
 		if (!isPlainObject(value)) return value;
 		const out: Record<string, unknown> = {};
 		for (const [k, v] of Object.entries(value)) {
-			if (hide.has(k)) out[k] = maskWith;
+			if (hide.has(k.toLowerCase())) out[k] = maskWith;
 			else out[k] = options.deep ? walk(v) : v;
 		}
 		return out;
