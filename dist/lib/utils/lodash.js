@@ -1,23 +1,35 @@
 import * as eskit from 'es-toolkit';
 import * as lodash from 'es-toolkit/compat';
+import { walkTarget } from './sanitize.js';
 const isNil = lodash.isNil;
 export const cleanup = (obj, clear = isNil) => {
-    // Perform cleanup operations on the object nestedly in place
+    // Returns a new structure with `clear`ed values removed at every depth;
+    // the input is not changed. Plain objects, class instances and arrays are
+    // walked (an instance comes back as a plain object of its own enumerable
+    // properties, or of its `toJSON()` form when it has one); built-in values —
+    // a Date, Buffer, Map, URL, Error, a bson ObjectId, a Money whose JSON is a
+    // string — are kept as is. Same rule as `sanitize` / `mask`: `walkTarget`.
     if (isNil(obj))
         return obj;
-    if (Array.isArray(obj)) {
-        return obj.map((item) => cleanup(item, clear));
+    const node = walkTarget(obj);
+    if (node === undefined)
+        return obj;
+    if (Array.isArray(node)) {
+        return node.map((item) => cleanup(item, clear));
     }
-    if (typeof obj === 'object') {
-        return Object.keys(obj).reduce((acc, key) => {
-            if (clear(obj[key])) {
-                return acc;
-            }
-            acc[key] = cleanup(obj[key], clear);
-            return acc;
-        }, {});
+    const out = {};
+    for (const key of Object.keys(node)) {
+        if (clear(node[key]))
+            continue;
+        // defineProperty, so a `__proto__` key stays a key.
+        Object.defineProperty(out, key, {
+            value: cleanup(node[key], clear),
+            enumerable: true,
+            writable: true,
+            configurable: true,
+        });
     }
-    return obj;
+    return out;
 };
 export const pickOne = (obj, keys, df) => {
     if (!Array.isArray(keys)) {

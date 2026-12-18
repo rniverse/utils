@@ -17,11 +17,17 @@
  * next_err(); // 'ERR-0000000001'
  * ```
  *
- * @example Async — runtime ID generation with concurrency safety
+ * @example Async — same counter behind a Promise-returning API
  * ```ts
  * const next_id = async$seq.get({ prefix: 'TXN', type: 'code' });
  * await next_id(); // 'TXN-0000000001'
  * ```
+ *
+ * Every counter lives in memory, in one process: it starts at 1 again on every
+ * restart, and two processes (replicas, workers) hand out the same values. Use
+ * it for codes that only need to be unique within a run. Never for ids that are
+ * stored or sent out (transaction ids, order numbers): use `ulid` / `uuid` from
+ * `@rniverse/utils/id`, or a database sequence.
  */
 export interface SeqOptions {
     /** Optional prefix prepended with '-' separator */
@@ -47,7 +53,10 @@ export declare const sync$seq: {
     };
     get: typeof getSeqSync;
 };
-/** Async sequence generators — for runtime ID generation with concurrency safety */
+/**
+ * Async sequence generators — the sync counter behind a Promise. In-memory and
+ * process-local: values repeat after a restart and across processes.
+ */
 export declare const async$seq: {
     next: {
         seq: typeof createSeqGenerator;

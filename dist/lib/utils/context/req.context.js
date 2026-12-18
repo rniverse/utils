@@ -24,9 +24,12 @@ export class RequestContext {
      */
     bindFetch(handler, seed) {
         return (...args) => {
+            const seeded = seed?.(...args) ?? {};
+            // An explicit `requestId: undefined` in the seed must not wipe the
+            // generated one.
             const store = {
-                requestId: uuid.generate(),
-                ...(seed?.(...args) ?? {}),
+                ...seeded,
+                requestId: seeded.requestId ?? uuid.generate(),
             };
             return this.als.run(store, () => handler(...args));
         };
@@ -60,7 +63,7 @@ export class RequestContext {
 export const cxt$req = new RequestContext();
 /** Run `fn` inside a fresh context — for scripts, workers, jobs. */
 export const runWithContext = (fn, custom) => cxt$req.run({
-    requestId: custom?.requestId ?? uuid.generate(),
     ...custom,
+    requestId: custom?.requestId ?? uuid.generate(),
 }, fn);
 //# sourceMappingURL=req.context.js.map

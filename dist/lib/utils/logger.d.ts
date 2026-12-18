@@ -1,3 +1,4 @@
+import { type Logger } from 'pino';
 import type { LoggerOptions } from '../type/logger.type.js';
 export type { LoggerOptions } from '../type/logger.type.js';
 /**
@@ -5,6 +6,6 @@ export type { LoggerOptions } from '../type/logger.type.js';
  * default — env is read when this is called, so `log` (created at import)
  * sees the env as it was then.
  */
-export declare const createLogger: (options?: LoggerOptions) => import("pino").Logger<"log", boolean>;
-export declare const log: import("pino").Logger<"log", boolean>;
+export declare const createLogger: (options?: LoggerOptions) => Logger<"log", boolean>;
+export declare const log: Logger<"log", boolean>;
 //# sourceMappingURL=logger.d.ts.map

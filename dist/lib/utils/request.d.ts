@@ -24,15 +24,27 @@ export declare class HttpError extends Error {
 type HeaderMap = Record<string, string>;
 type Query = Record<string, string | number | boolean | null | undefined>;
 export type ClientConfig = {
+    /**
+     * Where relative paths resolve: `baseURL` `http://svc/api/v1` + `/users` is
+     * `http://svc/api/v1/users`. A query on it (`?key=abc`) is kept on every
+     * request. A path can't climb out of it (`../admin` throws); pass an
+     * absolute `http(s)://` URL to call somewhere else.
+     */
     baseURL?: string;
     /** Sent on every request; a per-call header of the same name overrides it. */
     headers?: HeaderMap;
-    /** Abort an attempt after this many ms. */
+    /**
+     * Abort an attempt after this many ms — the whole exchange, response body
+     * included, for `get`/`post`/…; up to the response headers for `send()`.
+     * Default 30s; 0 waits forever. With the default 2 retries, a GET to a
+     * service that never answers gives up after ~3 × 30s plus backoff.
+     */
     timeout?: number;
     /**
      * Extra attempts for an idempotent call (GET/HEAD/PUT/DELETE/OPTIONS) that
      * hits a network error or a 5xx. Default 2. Other methods never retry unless
-     * a per-call `retries` opts in.
+     * a per-call `retries` opts in. A `ReadableStream` body can be sent only
+     * once, so a call with one never retries.
      */
     retries?: number;
     /**
@@ -47,7 +59,12 @@ export type ClientConfig = {
      * and non-idempotent methods still don't retry unless `retries` is set.
      */
     retryable?: RetryOptions<Response>['retryable'];
-    /** Attach the trace headers to outbound requests. Default true. */
+    /**
+     * Attach the trace headers (`x-request-id`, `x-user-id`). Default: only to
+     * the `baseURL`'s origin — an absolute URL to anywhere else (a third-party
+     * API) doesn't get them. `true` sends them to every origin, `false` to
+     * none.
+     */
     propagate?: boolean;
     /**
      * Path (relative to `baseURL`) or absolute URL `health()` calls. Default

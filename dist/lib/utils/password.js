@@ -39,7 +39,21 @@ export class Password {
             type: ALGORITHM[type],
         });
     };
-    verify = async (plain, digest) => (await argon2.get()).verify(digest, plain);
+    /**
+     * `false` for a wrong password and for a `digest` that isn't an argon2 hash
+     * at all (empty, truncated, another scheme): argon2 throws on those, and a
+     * login check should fail closed, not 500. Throws only when argon2 itself
+     * is missing.
+     */
+    verify = async (plain, digest) => {
+        const impl = await argon2.get();
+        try {
+            return await impl.verify(digest, plain);
+        }
+        catch {
+            return false;
+        }
+    };
 }
 export const password = new Password();
 //# sourceMappingURL=password.js.map

@@ -12,6 +12,12 @@ export declare class Password {
     private readonly settings;
     constructor(options?: PasswordOptions);
     hash: (plain: string) => Promise<string>;
+    /**
+     * `false` for a wrong password and for a `digest` that isn't an argon2 hash
+     * at all (empty, truncated, another scheme): argon2 throws on those, and a
+     * login check should fail closed, not 500. Throws only when argon2 itself
+     * is missing.
+     */
     verify: (plain: string, digest: string) => Promise<boolean>;
 }
 export declare const password: Password;

@@ -21,6 +21,8 @@ export declare class CircuitBreaker {
     private probe;
     private readonly threshold;
     private readonly cooldown;
+    /** ms before a running trial counts as stuck; Infinity = never. */
+    private readonly trialTimeout;
     private readonly trips;
     private readonly on;
     constructor(options?: BreakerOptions);

@@ -17,11 +17,17 @@
  * next_err(); // 'ERR-0000000001'
  * ```
  *
- * @example Async — runtime ID generation with concurrency safety
+ * @example Async — same counter behind a Promise-returning API
  * ```ts
  * const next_id = async$seq.get({ prefix: 'TXN', type: 'code' });
  * await next_id(); // 'TXN-0000000001'
  * ```
+ *
+ * Every counter lives in memory, in one process: it starts at 1 again on every
+ * restart, and two processes (replicas, workers) hand out the same values. Use
+ * it for codes that only need to be unique within a run. Never for ids that are
+ * stored or sent out (transaction ids, order numbers): use `ulid` / `uuid` from
+ * `@rniverse/utils/id`, or a database sequence.
  */
 /** Pad a string to the given length with leading zeros */
 export const getCode = (str, length = 10) => str.padStart(length, '0');
@@ -43,24 +49,12 @@ const getSeqSync = (options) => {
     const nextSeq = createSeqGeneratorSync();
     return () => formatSeq(nextSeq(), options);
 };
-// ── Async (concurrency-safe) ────────────────────────────
+// ── Async ───────────────────────────────────────────────
+// `++code` runs to completion without interleaving, so concurrent callers can
+// never get the same value — no lock needed. Process-local, like the sync one.
 const createSeqGenerator = () => {
     let code = 0n;
-    let lock = Promise.resolve();
-    return async () => {
-        await lock;
-        let resolve = () => { };
-        lock = new Promise((r) => {
-            resolve = r;
-            return r;
-        });
-        try {
-            return ++code;
-        }
-        finally {
-            resolve();
-        }
-    };
+    return async () => ++code;
 };
 const getSeq = (options) => {
     const nextSeq = createSeqGenerator();
@@ -75,7 +69,10 @@ export const sync$seq = {
     },
     get: getSeqSync,
 };
-/** Async sequence generators — for runtime ID generation with concurrency safety */
+/**
+ * Async sequence generators — the sync counter behind a Promise. In-memory and
+ * process-local: values repeat after a restart and across processes.
+ */
 export const async$seq = {
     next: {
         seq: createSeqGenerator,
