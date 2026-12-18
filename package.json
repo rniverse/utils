@@ -74,6 +74,34 @@
 			"types": "./dist/lib/utils/fmt.d.ts",
 			"default": "./dist/lib/utils/fmt.js"
 		},
+		"./ajv": {
+			"types": "./dist/lib/utils/ajv.d.ts",
+			"default": "./dist/lib/utils/ajv.js"
+		},
+		"./jose": {
+			"types": "./dist/lib/utils/jose.d.ts",
+			"default": "./dist/lib/utils/jose.js"
+		},
+		"./lodash": {
+			"types": "./dist/lib/utils/lodash.d.ts",
+			"default": "./dist/lib/utils/lodash.js"
+		},
+		"./random": {
+			"types": "./dist/lib/utils/random.d.ts",
+			"default": "./dist/lib/utils/random.js"
+		},
+		"./seq": {
+			"types": "./dist/lib/utils/seq.d.ts",
+			"default": "./dist/lib/utils/seq.js"
+		},
+		"./undici": {
+			"types": "./dist/lib/utils/undici.d.ts",
+			"default": "./dist/lib/utils/undici.js"
+		},
+		"./valibot": {
+			"types": "./dist/lib/utils/valibot.d.ts",
+			"default": "./dist/lib/utils/valibot.js"
+		},
 		"./patch": {
 			"types": "./dist/lib/patch/index.d.ts",
 			"default": "./dist/lib/patch/index.js"

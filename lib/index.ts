@@ -1,3 +1,8 @@
+// @rniverse/utils — everything, for scripts and quick use. Importing the root
+// loads every helper and its dependency (dayjs plugins, pino, jose, ajv,
+// undici, valibot). Services and libraries import the subpath they need
+// (`@rniverse/utils/logger`, `/env`, `/jose`, …), which loads only that module.
+// A test keeps every module under lib/utils reachable by its own subpath.
 export * from './enum';
 export * from './type';
 export * from './utils';
