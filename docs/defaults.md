@@ -47,7 +47,7 @@ README, is read by `@rniverse/connectors`, not by utils.
 
 | Value | Fixed at |
 |---|---|
-| Redaction depth | any depth (up to 32) inside plain objects and arrays, matched case-insensitively; inside class instances and child bindings, the top level and two levels down (`x`, `*.x`, `*.*.x`) in the spellings as written / lower / UPPER / Capitalised / Title-Case |
+| Redaction depth | any depth (up to 32), matched case-insensitively, in plain objects, arrays, class instances, `toJSON` forms, Errors' own properties and child bindings; no pino `redact` paths |
 | Redaction text | `***` (`MASK_CENSOR`) |
 | Extra level | `log` = 25 |
 | Fields added to every line | `reqId`, `userId` from the request context |
@@ -105,7 +105,7 @@ README, is read by `@rniverse/connectors`, not by utils.
 | `resilient` retrying `CircuitOpenError` | never |
 | Caller abort | never retried, never counted by a breaker |
 | Breaker counting | consecutive failures only (no failure-rate window) |
-| Stuck half-open trial | expires after `trialTimeout` (default the breaker's `cooldown`; never when `cooldown` is 0) |
+| Stuck half-open trial | expires after `trialTimeout` (default the breaker's `cooldown`, or 30s when `cooldown` is 0; never only with `trialTimeout: Infinity`) |
 | Longest single timer | `MAX_TIMER_MS` = 2_147_483_647 — the runtime's `setTimeout` limit, not a choice |
 
 ## Environment variables
@@ -140,7 +140,7 @@ no options, created at import.
 | Pretty hides | `reqId`, `userId`, `pid`, `hostname` (reqId/userId are prefixed onto the message instead) |
 | Mixed into every line | `reqId`, `userId` from the current request context |
 | Redaction censor | `***` (`MASK_CENSOR`) |
-| Redacted props | `redact`, else `MASK_PROPS` env, else the `MASK_PROPS` enum — matched case-insensitively at any depth in plain objects and arrays (like `mask`), and via pino redact paths at the top level and two levels deep for class instances and child bindings. A name pino can't parse (with `"`, `[`, `]` or `\`) is warned about and left to the key match. |
+| Redacted props | `redact`, else `MASK_PROPS` env, else the `MASK_PROPS` enum — matched case-insensitively at any depth (like `mask`) in logged objects, class instances, Errors and child bindings. |
 
 ## HTTP client — `http()`, `lib/utils/request.ts`
 
@@ -200,7 +200,7 @@ With defaults, exponential waits: 10, 20, 40, 80, 160, 320, 640, 1280, 2560,
 |---|---|
 | `threshold` | `5` consecutive counted failures (integer ≥ 1) |
 | `cooldown` | `30_000` |
-| `trialTimeout` | `cooldown`; never when `cooldown` is `0` — how long a half-open trial may run before the next caller counts it as stuck |
+| `trialTimeout` | `cooldown`, or `30_000` when `cooldown` is `0`; must be > 0, `Infinity` = never — how long a half-open trial may run before the next caller counts it as stuck |
 | `trips` | `(result) => !result.ok` — every error counts, no success does |
 | `open({ ms })` | `ms` = the breaker's `cooldown` |
 
@@ -233,7 +233,8 @@ With defaults, exponential waits: 10, 20, 40, 80, 160, 320, 640, 1280, 2560,
 Same list as the logger's redaction, from the same `secrets()`, matched
 case-insensitively by both. `sanitize` / `mask` match keys at any depth when
 `deep: true`, walking plain objects and class instances and keeping built-in
-values (Date, Buffer, Map, URL, Error, …) as is — see `isWalkable`. A cycle
+values (Date, Buffer, Map, URL, Error, …), bson values (ObjectId) and objects
+whose `toJSON()` is not an object (a Money) as is — see `walkTarget`. A cycle
 becomes `'[Circular]'`.
 
 ## Crypto — `lib/utils/crypto.ts`

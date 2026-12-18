@@ -111,10 +111,12 @@ the env once, at import — set `LOG_LEVEL` etc. before importing utils.
   `set-cookie`, `apiKey`, `api_key`, `x-api-key`, `privateKey`, `private_key`,
   `clientSecret`, `client_secret`) is replaced with `***`. Names match
   case-insensitively, like `mask()` (`X-API-KEY`, `API_KEY`, `Set-Cookie`), at
-  any depth inside plain objects and arrays; inside class instances and child
-  bindings, at the top level and up to two levels deep in the usual spellings.
-  A name pino can't parse (one with a `"`) is warned about and masked by key
-  match only. `MASK_PROPS=a,b` (env) **replaces** the list; to add to it in
+  any depth (up to 32) — in plain objects, arrays, class instances, the JSON
+  form of objects with `toJSON`, the own properties of Errors (an
+  `HttpError.body`), and child-logger bindings (`child`, `setBindings`). The
+  logged object is never changed: what needs masking is copied. Masking
+  doesn't use pino's `redact` paths (they cost 2-3x CPU per line).
+  `MASK_PROPS=a,b` (env) **replaces** the list; to add to it in
   code, spread the enum: `createLogger({ redact: [...MASK_PROPS, 'pin'] })`.
 - **Extra level** — `log.log(...)` sits at 25, between `debug` and `info`.
 
@@ -250,7 +252,7 @@ retry<T>(work: ({ attempt, signal }) => Promise<T>, {
 
 // Fail fast once a dependency keeps failing; one trial call after cooldown.
 new CircuitBreaker({ threshold?: 5, cooldown?: 30_000, trialTimeout?: number, trips?: (result) => boolean, on?: { open, trial, close } })
-// trialTimeout: ms before a running trial counts as stuck (default cooldown; never when cooldown is 0)
+// trialTimeout: ms before a running trial counts as stuck (default cooldown, or 30_000 when cooldown is 0; Infinity = never)
 breaker.run(work, { signal? })        // throws CircuitOpenError (remaining ms) while open
 breaker.trial(work, { signal? })      // run the trial now, skipping the rest of the cooldown
 breaker.open({ ms? })                 // trip by hand (default ms: cooldown); reset() forces closed
@@ -413,7 +415,8 @@ type TemplateConfig = { hardcode?; getters?: string[]; now?: boolean; default?: 
 
 ```ts
 sanitize<T>(obj: T, keys = secrets(), opts?: { deep?: boolean }): Partial<T>   // drop keys
-isWalkable(value: unknown): boolean   // whether sanitize / mask / cleanup look inside value
+isWalkable(value: unknown): boolean   // whether sanitize / mask / cleanup look inside value as is
+walkTarget(value: unknown): object | undefined   // what they look inside: value, its toJSON() form, or nothing
 mask<T>(obj: T, keys = secrets(), maskWith = '***', opts?: { deep?: boolean }): T  // replace values
 secrets(): string[]   // MASK_PROPS env (comma-separated), else the MASK_PROPS enum — same list the logger masks
 ```
@@ -422,8 +425,12 @@ Shallow by default; `{ deep: true }` walks nested objects and arrays. Keys
 match case-insensitively. Plain objects, `Object.create(proto)` objects and
 class instances are walked and come back as plain objects (own enumerable
 properties); built-in values — Date, RegExp, URL, Map, Set, Error,
-ArrayBuffer and its views (Buffer), Blob, Headers, … — are kept as is
-(`isWalkable(value)` tells which). A cycle becomes `'[Circular]'`; a
+ArrayBuffer and its views (Buffer), Blob, Headers, … — and bson values
+(ObjectId, Decimal128, …) are kept as is. An object with `toJSON` (a Money, a
+date-library class, a Mongoose document) is judged by its JSON form, as
+`JSON.stringify` would print it: when that is an object or array its fields
+are walked (so a model's password is still masked), otherwise the value is
+kept as is (`walkTarget(value)` tells which). A cycle becomes `'[Circular]'`; a
 `__proto__` key from `JSON.parse` stays an ordinary key.
 
 ## String format — `@rniverse/utils/fmt`

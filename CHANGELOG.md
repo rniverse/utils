@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — review/hardening
+## 0.1.0 — review/hardening
 
 Behaviour changes a caller can notice. Everything else in this round is a bug
 fix with no change for a correct caller.
@@ -34,6 +34,12 @@ fix with no change for a correct caller.
   `TypeError: ReadableStream is locked`.
 - `HttpError.message` no longer contains the URL's query string, fragment or
   credentials.
+- A response status outside 200-599 (a server sending `999`) ends as an
+  `HttpError` with that status instead of a `RangeError`, and is not retried
+  (only 500-599 are).
+- A redirect loop (more than 20 hops) fails at once; it is no longer retried.
+- `health({ timeout: undefined })` keeps the probe defaults instead of falling
+  back to the client's.
 - Docs: the default per-attempt `timeout` is 30s (docs said `0`).
 
 ### Masking (`sanitize`, `mask`, `cleanup`, logger)
@@ -42,18 +48,25 @@ fix with no change for a correct caller.
   `Object.create(proto)` objects again (as on `main`) — they had been returned
   untouched, secrets included. Built-in values (Date, RegExp, URL, Map, Set,
   Error, ArrayBuffer and views such as Buffer, Blob, Headers, …) are still kept
-  as is. New export `isWalkable(value)` says which is which.
+  as is, and so are bson values (`_bsontype`: ObjectId, Decimal128, …). An
+  object with `toJSON` (a Money, a date-library class, a Mongoose document) is
+  judged by its JSON form: walked when that is an object or array, kept as is
+  otherwise — so `mask({ _id: objectId }, …, { deep: true })` keeps the
+  ObjectId. New exports `isWalkable(value)` and `walkTarget(value)` say which
+  is which.
 - A deep walk over a cyclic object puts `'[Circular]'` at the cycle instead of
   throwing `RangeError`; a `__proto__` key from `JSON.parse` stays a key.
-- The logger masks secret names case-insensitively at any depth in plain
-  objects and arrays, like `mask()` (`X-API-KEY`, `API_KEY`, `Set-Cookie`,
-  depth 3+). Class instances and child bindings keep pino's path-based
-  redaction (two levels), now in more spellings.
+- The logger masks secret names case-insensitively at any depth, like `mask()`
+  (`X-API-KEY`, `API_KEY`, `Set-Cookie`, depth 3+), in plain objects, arrays,
+  class instances, `toJSON` forms, Errors' own properties (`HttpError.body`)
+  and child bindings (`child`, `setBindings`). pino's `redact` paths are gone:
+  they cost 2-3x CPU per line and stopped two levels down. A cycle is logged
+  as `'[Circular]'`; the logged object is never changed.
 - `MASK_PROPS` adds `idToken`, `access_token`, `refresh_token`, `id_token`,
   `private_key`, `client_secret`.
 - A `MASK_PROPS` / `redact` name pino can't parse (with `"`) no longer makes
-  `createLogger` — and so the import of `log` — throw; it is warned about and
-  masked by key match.
+  `createLogger` — and so the import of `log` — throw; it is masked like any
+  other name.
 - A TTY no longer switches logs to pretty when `NODE_ENV=production`
   (`docker run -t`). `LOG_PRETTY=false` now forces JSON.
 
@@ -64,10 +77,13 @@ fix with no change for a correct caller.
 - `randomInt` refuses bounds outside the safe-integer range (they gave a biased
   result).
 - `fmt` reads inherited properties and getters again (`fmt('{host}', url)`),
-  but never members of `Object.prototype`.
-- `CircuitBreaker` takes `trialTimeout` (default `cooldown`). With
-  `cooldown: 0` a trial no longer counts as stuck the moment a second call
-  arrives.
+  but never members of `Object.prototype`. A placeholder that names a method
+  or a getter that throws is left as is (it printed the method's source, or
+  threw).
+- `CircuitBreaker` takes `trialTimeout` (default `cooldown`, or 30s when
+  `cooldown` is 0; must be > 0, `Infinity` = never). With `cooldown: 0` a trial
+  no longer counts as stuck the moment a second call arrives, and a hung trial
+  still expires after 30s instead of refusing every later call.
 - `async$seq` is documented as in-memory and per-process; the dead lock code
   is gone.
 - `package.json`: `test`, `typecheck` scripts; `lint` no longer writes
